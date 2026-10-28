@@ -41,3 +41,7 @@ fails and no release is published. `scripts/check_firmware_capabilities.py`
 ## Runner
 
 `vm-gitrunner-p01` (Debian 13 VM, gitea-runner, Docker). One job at a time.
+PlatformIO toolchains persist in `/var/lib/gitea-runner/platformio` on the VM,
+mounted into every job as `/root/.platformio`. A manual run with **force**
+rebuilds an already released source (useful after runner changes); it never
+replaces the existing release.
