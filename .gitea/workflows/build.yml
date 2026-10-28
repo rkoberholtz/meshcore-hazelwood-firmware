@@ -1,0 +1,67 @@
+# Build upstream keymindCascade + patches/ and publish a release, but only
+# when that combination hasn't been released yet. Runs daily so LoRa OTA
+# deltas between consecutive releases stay small.
+name: build
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["patches/**", "scripts/**", ".gitea/workflows/**"]
+
+concurrency:
+  group: firmware-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GITEA_SERVER_URL: ${{ gitea.server_url }}
+      GITEA_REPOSITORY: ${{ gitea.repository }}
+      GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply patches to upstream
+        id: source
+        run: |
+          scripts/ci-build.sh --check-only
+          cat out/build.env >> "$GITHUB_OUTPUT"
+
+      - name: Skip if already released
+        id: released
+        run: |
+          if python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
+            echo "Release ${{ steps.source.outputs.RELEASE_TAG }} exists; nothing to build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install PlatformIO
+        if: steps.released.outputs.skip != 'true'
+        run: |
+          python3 -m venv "$HOME/pio-venv"
+          "$HOME/pio-venv/bin/pip" install --quiet platformio==6.2.0 intelhex==2.3.0 zopfli==0.4.3
+          echo "$HOME/pio-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Restore PlatformIO toolchains
+        if: steps.released.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('work/MeshCore/platformio.ini', 'work/MeshCore/variants/rak4631/platformio.ini', 'work/MeshCore/variants/heltec_v3/platformio.ini') }}
+          restore-keys: pio-
+
+      - name: Build
+        if: steps.released.outputs.skip != 'true'
+        run: scripts/ci-build.sh
+
+      - name: Publish release
+        if: steps.released.outputs.skip != 'true'
+        run: python3 scripts/publish-release.py out --publish

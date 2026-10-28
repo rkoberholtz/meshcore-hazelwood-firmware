@@ -1,0 +1,43 @@
+# Hazelwood firmware builds
+
+CI builds of [mikecarper/MeshCore](https://github.com/mikecarper/MeshCore)
+`keymindCascade` with the Hazelwood local changes applied, published as
+Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
+
+## How it works
+
+1. `scripts/ci-build.sh` clones upstream at the tip of `keymindCascade`,
+   applies `patches/*.patch` with fixed committer data (so the same upstream
+   commit and patches always give the same source commit), and runs
+   `./local_build.sh build-firmware <env>` for each target.
+2. `scripts/publish-release.py` converts every nRF52 `.uf2` to the `.hex`
+   delta base LoRa OTA needs, writes `manifest.json` (version, upstream and
+   source commits, OTA target id, and each image's `base_hash`), and creates
+   the release `build-<source commit 8>` with all artifacts.
+3. `.gitea/workflows/build.yml` runs daily, on manual dispatch and on pushes
+   that change patches or scripts. It skips the build when the release for
+   that source commit already exists.
+
+Targets: `RAK_4631_repeater_unified_lora_ota` (trimmed, see patch 0004) and
+`Heltec_v3_companion_radio_full_nomqtt`. Override with `TARGETS=...`.
+
+## Changing the local patches
+
+The patches are the Hazelwood commits on top of upstream. To change them,
+edit the commits in a MeshCore checkout and re-export:
+
+```sh
+cd ~/Code_Repo/MeshCore
+git fetch upstream
+# rebase or cherry-pick the local commits onto upstream/keymindCascade, then:
+git format-patch --no-signature --zero-commit -o ~/Code_Repo/hazelwood-firmware/patches \
+  upstream/keymindCascade..HEAD
+```
+
+When upstream changes break a patch, the "Apply patches to upstream" step
+fails and no release is published. `scripts/check_firmware_capabilities.py`
+(patch 0004) is the most likely to conflict.
+
+## Runner
+
+`vm-gitrunner-p01` (Debian 13 VM, gitea-runner, Docker). One job at a time.

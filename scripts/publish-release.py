@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Turn a ci-build.sh output folder into a Gitea release.
+
+For every nRF52 .uf2 it writes the matching .hex delta base (trimmed to the
+EndF trailer, as LoRa OTA deltas need) and records its base_hash. All
+artifacts and a manifest.json describing them are attached to one release.
+
+Usage:
+  publish-release.py OUT_DIR --manifest-only     write manifest.json and .hex files
+  publish-release.py OUT_DIR --publish           also create the release
+  publish-release.py --exists TAG                exit 0 if the release exists, 1 if not
+
+Publishing reads GITEA_SERVER_URL, GITEA_REPOSITORY and GITEA_TOKEN.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import struct
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+UF2_MAGIC = (0x0A324655, 0x9E5D5157)
+UF2_NOT_MAIN_FLASH = 0x00000001
+ENDF_TRAILER = 56
+
+
+def target_id(env: str) -> str:
+    # Same as build.sh / motatool: sha256(env name), first 4 bytes little-endian.
+    return "0x%08X" % int.from_bytes(hashlib.sha256(env.encode()).digest()[:4], "little")
+
+
+def uf2_to_hex(uf2: Path, hex_path: Path) -> tuple[int, str]:
+    """Write a trimmed Intel HEX image; return (body_len, base_hash)."""
+    from intelhex import IntelHex
+
+    data = uf2.read_bytes()
+    ih = IntelHex()
+    for off in range(0, len(data), 512):
+        block = data[off:off + 512]
+        m0, m1, flags, addr, size = struct.unpack("<IIIII", block[:20])
+        if (m0, m1) != UF2_MAGIC:
+            raise ValueError(f"{uf2}: bad UF2 block at {off}")
+        if not flags & UF2_NOT_MAIN_FLASH:
+            ih.puts(addr, block[32:32 + size])
+    image = ih.tobinstr()
+    endf = image.rfind(b"EndF")
+    if endf < 0:
+        raise ValueError(f"{uf2}: no EndF trailer")
+    out = IntelHex()
+    out.puts(ih.minaddr(), image[:endf + ENDF_TRAILER])
+    out.write_hex_file(str(hex_path))
+    return endf, hashlib.sha256(image[:endf]).hexdigest()[:16].upper()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_env(path: Path) -> dict[str, str]:
+    values = {}
+    for line in path.read_text().splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+def build_manifest(out_dir: Path) -> tuple[dict, list[Path]]:
+    env = read_env(out_dir / "build.env")
+    manifest = {
+        "schema": 1,
+        "release_tag": env["RELEASE_TAG"],
+        "firmware_version": env.get("FIRMWARE_VERSION", ""),
+        "upstream_commit": env["UPSTREAM_COMMIT"],
+        "source_commit": env["SOURCE_COMMIT"],
+        "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "targets": {},
+    }
+    assets: list[Path] = []
+    for target in env["TARGETS"].split():
+        folder = out_dir / target
+        bases = {uf2.with_suffix(".hex").name: uf2_to_hex(uf2, uf2.with_suffix(".hex"))
+                 for uf2 in sorted(folder.glob("*.uf2"))}
+        artifacts = []
+        for path in sorted(p for p in folder.iterdir() if p.is_file()):
+            entry = {"file": path.name, "size": path.stat().st_size, "sha256": sha256_file(path)}
+            for variant in ("full-ota", "reduced-ota"):
+                if f"-{variant}-" in path.name:
+                    entry["variant"] = variant
+            if path.name in bases:
+                body_len, base_hash = bases[path.name]
+                entry.update(body_len=body_len, base_hash=base_hash)
+            artifacts.append(entry)
+            assets.append(path)
+        manifest["targets"][target] = {"target_id": target_id(target), "artifacts": artifacts}
+    path = out_dir / "manifest.json"
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest, [path] + assets
+
+
+def api(method: str, path: str, body: bytes | None = None, content_type: str = "application/json"):
+    url = os.environ["GITEA_SERVER_URL"].rstrip("/") + "/api/v1" + path
+    req = urllib.request.Request(url, data=body, method=method)
+    req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
+    req.add_header("Accept", "application/json")
+    if body is not None:
+        req.add_header("Content-Type", content_type)
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        raw = resp.read()
+        return json.loads(raw) if raw else None
+
+
+def release_exists(tag: str) -> bool:
+    repo = os.environ["GITEA_REPOSITORY"]
+    try:
+        api("GET", f"/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}")
+        return True
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return False
+        raise
+
+
+def upload(release_id: int, path: Path) -> None:
+    repo = os.environ["GITEA_REPOSITORY"]
+    boundary = uuid.uuid4().hex
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"attachment\"; "
+            f"filename=\"{path.name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
+    body += path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    name = urllib.parse.quote(path.name)
+    api("POST", f"/repos/{repo}/releases/{release_id}/assets?name={name}", body,
+        f"multipart/form-data; boundary={boundary}")
+
+
+def publish(manifest: dict, assets: list[Path]) -> None:
+    repo = os.environ["GITEA_REPOSITORY"]
+    tag = manifest["release_tag"]
+    if release_exists(tag):
+        print(f"release {tag} already exists; nothing to do")
+        return
+    lines = [f"Firmware **{manifest['firmware_version']}**", "",
+             f"- upstream: `{manifest['upstream_commit']}`",
+             f"- source (upstream + patches): `{manifest['source_commit']}`", ""]
+    for target, info in manifest["targets"].items():
+        lines.append(f"**{target}** (OTA target {info['target_id']})")
+        for a in info["artifacts"]:
+            if "base_hash" in a:
+                lines.append(f"- {a.get('variant', '')} base_hash `{a['base_hash']}` ({a['body_len']} B)")
+        lines.append("")
+    payload = {
+        "tag_name": tag,
+        "target_commitish": os.environ.get("GITHUB_SHA", ""),
+        "name": f"{manifest['firmware_version']} ({tag})",
+        "body": "\n".join(lines),
+        "draft": False,
+        "prerelease": False,
+    }
+    release = api("POST", f"/repos/{repo}/releases", json.dumps(payload).encode())
+    for path in assets:
+        print(f"uploading {path.name}")
+        upload(release["id"], path)
+    print(f"published {tag}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out_dir", nargs="?", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest-only", action="store_true")
+    mode.add_argument("--publish", action="store_true")
+    mode.add_argument("--exists", metavar="TAG")
+    args = parser.parse_args()
+    if args.exists:
+        return 0 if release_exists(args.exists) else 1
+    if args.out_dir is None:
+        parser.error("OUT_DIR is required")
+    manifest, assets = build_manifest(args.out_dir)
+    print(json.dumps({t: [a for a in i["artifacts"] if "base_hash" in a]
+                      for t, i in manifest["targets"].items()}, indent=2))
+    if args.publish:
+        publish(manifest, assets)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
