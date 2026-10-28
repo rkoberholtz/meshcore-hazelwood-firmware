@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even if this source is already released (the release is not replaced)"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["patches/**", "scripts/**", ".gitea/workflows/**"]
@@ -36,7 +41,8 @@ jobs:
       - name: Skip if already released
         id: released
         run: |
-          if python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
+          if [ "${{ inputs.force }}" != "true" ] &&
+             python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
             echo "Release ${{ steps.source.outputs.RELEASE_TAG }} exists; nothing to build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -50,14 +56,8 @@ jobs:
           "$HOME/pio-venv/bin/pip" install --quiet platformio==6.2.0 intelhex==2.3.0 zopfli==0.4.3
           echo "$HOME/pio-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Restore PlatformIO toolchains
-        if: steps.released.outputs.skip != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.platformio
-          key: pio-${{ hashFiles('work/MeshCore/platformio.ini', 'work/MeshCore/variants/rak4631/platformio.ini', 'work/MeshCore/variants/heltec_v3/platformio.ini') }}
-          restore-keys: pio-
-
+      # ~/.platformio is a persistent volume on the runner VM (see the runner's
+      # container.options), so toolchains are only downloaded when they change.
       - name: Build
         if: steps.released.outputs.skip != 'true'
         run: scripts/ci-build.sh
