@@ -30,7 +30,7 @@ edit the commits in a MeshCore checkout and re-export:
 cd ~/Code_Repo/MeshCore
 git fetch upstream
 # rebase or cherry-pick the local commits onto upstream/keymindCascade, then:
-git format-patch --no-signature --zero-commit -o ~/Code_Repo/hazelwood-firmware/patches \
+git format-patch --no-signature --zero-commit -o ~/Code_Repo/meshcore-hazelwood-firmware/patches \
   upstream/keymindCascade..HEAD
 ```
 
