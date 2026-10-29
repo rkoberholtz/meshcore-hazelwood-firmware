@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Rich O." <rich@rickelobe.com>
 Date: Wed, 28 Oct 2026 10:41:32 -0400
-Subject: [PATCH 3/4] Apply BLE_PIN_CODE only to companion builds
+Subject: [PATCH 3/5] Apply BLE_PIN_CODE only to companion builds
 
 ---
  local_build.sh | 10 ++++++++--

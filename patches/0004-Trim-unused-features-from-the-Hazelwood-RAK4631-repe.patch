@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Rich O." <rich@rickelobe.com>
 Date: Wed, 28 Oct 2026 16:39:31 -0400
-Subject: [PATCH 4/4] Trim unused features from the Hazelwood RAK4631 repeater
+Subject: [PATCH 4/5] Trim unused features from the Hazelwood RAK4631 repeater
  build
 
 Drop display, GPS, INA, RS232, KISS host and every sensor driver except

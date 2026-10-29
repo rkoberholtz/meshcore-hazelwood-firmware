@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "Rich O." <rich@rickelobe.com>
 Date: Tue, 13 Oct 2026 21:31:31 -0400
-Subject: [PATCH 1/4] Add Hazelwood local build wrapper and Heltec no-MQTT
+Subject: [PATCH 1/5] Add Hazelwood local build wrapper and Heltec no-MQTT
  companion env
 
 local_build.sh wraps build.sh with the Hazelwood defaults (919.5 MHz /
