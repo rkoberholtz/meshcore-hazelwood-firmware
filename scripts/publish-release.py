@@ -20,7 +20,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import struct
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -29,6 +31,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent.parent
+MAX_CHANGES = 100     # commits listed per section of the release notes
 UF2_MAGIC = (0x0A324655, 0x9E5D5157)
 UF2_NOT_MAIN_FLASH = 0x00000001
 ENDF_TRAILER = 56
@@ -88,6 +92,8 @@ def build_manifest(out_dir: Path) -> tuple[dict, list[Path]]:
         "upstream_commit": env["UPSTREAM_COMMIT"],
         "source_commit": env["SOURCE_COMMIT"],
         "code_fingerprint": env.get("CODE_FINGERPRINT", ""),
+        # So the next release can say which patches changed.
+        "patches": {p.name: sha256_file(p) for p in sorted((HERE / "patches").glob("*.patch"))},
         "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "targets": {},
     }
@@ -136,8 +142,8 @@ def release_exists(tag: str) -> bool:
         raise
 
 
-def newest_fingerprint() -> str | None:
-    """code_fingerprint of the newest release, or None if it has none."""
+def newest_manifest() -> dict | None:
+    """manifest.json of the newest release, or None if there is none."""
     repo = os.environ["GITEA_REPOSITORY"]
     releases = [r for r in api("GET", f"/repos/{repo}/releases?limit=50") if not r.get("draft")]
     if not releases:
@@ -151,9 +157,74 @@ def newest_fingerprint() -> str | None:
     req = urllib.request.Request(url)
     req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
     with urllib.request.urlopen(req, timeout=60) as resp:
-        manifest = json.loads(resp.read())
-    print(f"newest release {newest['tag_name']}: code fingerprint {manifest.get('code_fingerprint') or 'none'}")
+        return json.loads(resp.read())
+
+
+def newest_fingerprint() -> str | None:
+    """code_fingerprint of the newest release, or None if it has none."""
+    manifest = newest_manifest()
+    if manifest is None:
+        return None
+    print(f"newest release {manifest.get('release_tag')}: code fingerprint "
+          f"{manifest.get('code_fingerprint') or 'none'}")
     return manifest.get("code_fingerprint") or None
+
+
+def git(src: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
+
+
+def upstream_commits(src: str, old: str, new: str, noncode: re.Pattern) -> list[tuple[str, str, bool]]:
+    """(commit, subject, touches firmware code) for each non-merge commit old..new, newest first."""
+    out = git(src, "log", "--no-merges", "--name-only", "--format=%x00%H%x09%s", f"{old}..{new}")
+    out.check_returncode()
+    commits = []
+    for record in out.stdout.split("\0")[1:]:
+        head, _, files = record.partition("\n")
+        sha, _, subject = head.partition("\t")
+        paths = [f for f in files.splitlines() if f]
+        commits.append((sha, subject, any(not noncode.fullmatch(f) for f in paths)))
+    return commits
+
+
+def changes_section(manifest: dict, env: dict[str, str], prev: dict | None) -> list[str]:
+    """Release-notes lines: upstream commits and patch changes since the previous release."""
+    if prev is None:
+        return ["### Changes", "", "First release.", ""]
+    lines = [f"### Changes since {prev.get('firmware_version', '')} ({prev.get('release_tag', '')})", ""]
+    web = env.get("UPSTREAM_URL", "").removesuffix(".git")
+    old, new = prev.get("upstream_commit", ""), manifest["upstream_commit"]
+    src = env.get("SOURCE_DIR", "")
+
+    def link(sha: str) -> str:
+        return f"[`{sha[:9]}`]({web}/commit/{sha})" if web.startswith("https://") else f"`{sha[:9]}`"
+
+    if old == new:
+        lines += ["No upstream changes.", ""]
+    elif not (src and old and git(src, "merge-base", "--is-ancestor", old, new).returncode == 0):
+        lines += [f"Upstream `{old[:9]}` is not an ancestor of `{new[:9]}` (history rewritten?); "
+                  "commits can't be listed.", ""]
+    else:
+        commits = upstream_commits(src, old, new, re.compile(env["NONCODE_RE"]))
+        for title, code in (("Code and build files", True), ("Docs, tests and CI only", False)):
+            group = [c for c in commits if c[2] == code]
+            if not group:
+                continue
+            lines.append(f"**{title}** ({len(group)})")
+            lines += [f"- {link(sha)} {subject}" for sha, subject, _ in group[:MAX_CHANGES]]
+            if len(group) > MAX_CHANGES:
+                lines.append(f"- … and {len(group) - MAX_CHANGES} more")
+            lines.append("")
+    if web.startswith("https://") and old and old != new:
+        lines += [f"[Full upstream diff]({web}/compare/{old}...{new})", ""]
+
+    if "patches" in prev:
+        before, after = prev["patches"], manifest["patches"]
+        notes = ([f"added `{n}`" for n in after if n not in before]
+                 + [f"changed `{n}`" for n in after if n in before and before[n] != after[n]]
+                 + [f"removed `{n}`" for n in before if n not in after])
+        lines += ["**Hazelwood patches:** " + ("; ".join(notes) if notes else "unchanged"), ""]
+    return lines
 
 
 def upload(release_id: int, path: Path) -> None:
@@ -167,7 +238,7 @@ def upload(release_id: int, path: Path) -> None:
         f"multipart/form-data; boundary={boundary}")
 
 
-def publish(manifest: dict, assets: list[Path]) -> None:
+def publish(manifest: dict, assets: list[Path], env: dict[str, str]) -> None:
     repo = os.environ["GITEA_REPOSITORY"]
     tag = manifest["release_tag"]
     if release_exists(tag):
@@ -183,6 +254,7 @@ def publish(manifest: dict, assets: list[Path]) -> None:
             if "base_hash" in a:
                 lines.append(f"- {a.get('variant', '')} base_hash `{a['base_hash']}` ({a['body_len']} B)")
         lines.append("")
+    lines += changes_section(manifest, env, newest_manifest())
     payload = {
         "tag_name": tag,
         "target_commitish": os.environ.get("GITHUB_SHA", ""),
@@ -217,7 +289,7 @@ def main() -> int:
     print(json.dumps({t: [a for a in i["artifacts"] if "base_hash" in a]
                       for t, i in manifest["targets"].items()}, indent=2))
     if args.publish:
-        publish(manifest, assets)
+        publish(manifest, assets, read_env(args.out_dir / "build.env"))
     return 0
 
 

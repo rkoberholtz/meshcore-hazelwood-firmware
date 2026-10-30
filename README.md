@@ -12,8 +12,12 @@ Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
    `./local_build.sh build-firmware <env>` for each target.
 2. `scripts/publish-release.py` converts every nRF52 `.uf2` to the `.hex`
    delta base LoRa OTA needs, writes `manifest.json` (version, upstream and
-   source commits, OTA target id, and each image's `base_hash`), and creates
-   the release `build-<source commit 8>` with all artifacts.
+   source commits, OTA target id, each image's `base_hash`, and patch
+   hashes), and creates the release `build-<source commit 8>` with all
+   artifacts. The release notes list the upstream commits since the previous
+   release, linked to GitHub and split into code and build files versus
+   docs/tests/CI only (the fingerprint's rule below), plus a full-diff link and
+   which Hazelwood patches were added, changed or removed.
 3. `.gitea/workflows/build.yml` runs daily, on manual dispatch and on pushes
    that change patches or scripts. It skips the build when the release for
    that source commit already exists, or when the code fingerprint matches

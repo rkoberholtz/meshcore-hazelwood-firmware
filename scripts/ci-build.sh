@@ -45,22 +45,26 @@ source_commit=$(git -C "$src" rev-parse HEAD)
 # commits that touch only docs, tests or CI keep it, and the workflow then
 # skips the build (publish-release.py --unchanged). The version label can't be
 # compared instead: -hz.U counts every upstream commit, so it changes anyway.
+# publish-release.py uses the same pattern to sort the release notes' changes.
+noncode_re='(.*\.md|(docs|test|\.github|\.cursor|\.devcontainer|\.meshlog-review)(/.*)?)'
 code_fingerprint=$(
   {
     # ls-tree takes no exclude pathspecs; lines are "<mode> <type> <id>\t<path>".
-    git -C "$src" ls-tree -r "$source_commit" \
-      | grep -vE $'\t''(.*\.md|(docs|test|\.github|\.cursor|\.devcontainer|\.meshlog-review)(/.*)?)$'
+    git -C "$src" ls-tree -r "$source_commit" | grep -vE $'\t'"$noncode_re\$"
     echo "TARGETS=$TARGETS"
     cat "$here/scripts/ci-build.sh"
   } | sha256sum | cut -c1-16
 )
 
 {
+  echo "UPSTREAM_URL=$UPSTREAM_URL"
   echo "UPSTREAM_COMMIT=$upstream_commit"
   echo "SOURCE_COMMIT=$source_commit"
   echo "CODE_FINGERPRINT=$code_fingerprint"
   echo "RELEASE_TAG=build-${source_commit:0:8}"
   echo "TARGETS=$TARGETS"
+  echo "SOURCE_DIR=$src"
+  echo "NONCODE_RE=$noncode_re"
 } > "$OUT_DIR/build.env"
 cat "$OUT_DIR/build.env"
 [ "$check_only" -eq 1 ] && exit 0
