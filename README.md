@@ -16,7 +16,12 @@ Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
    the release `build-<source commit 8>` with all artifacts.
 3. `.gitea/workflows/build.yml` runs daily, on manual dispatch and on pushes
    that change patches or scripts. It skips the build when the release for
-   that source commit already exists.
+   that source commit already exists, or when the code fingerprint matches
+   the newest release's: a hash of the patched source tree without `*.md`,
+   `docs/`, `test/`, `.github/` and other files no build reads, plus the
+   targets and `ci-build.sh`. Upstream commits touching only those files
+   therefore publish nothing. (Comparing the binaries wouldn't work: the
+   `-hz.U` in the version label counts every upstream commit.)
 
 Targets: `RAK_4631_repeater_unified_lora_ota` (trimmed, see patch 0004) and
 `Heltec_v3_companion_radio_full_nomqtt`. Override with `TARGETS=...`.
@@ -43,5 +48,5 @@ fails and no release is published. `scripts/check_firmware_capabilities.py`
 `vm-gitrunner-p01` (Debian 13 VM, gitea-runner, Docker). One job at a time.
 PlatformIO toolchains persist in `/var/lib/gitea-runner/platformio` on the VM,
 mounted into every job as `/root/.platformio`. A manual run with **force**
-rebuilds an already released source (useful after runner changes); it never
+rebuilds an already released or unchanged source (useful after runner changes); it never
 replaces the existing release.

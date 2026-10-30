@@ -40,9 +40,25 @@ export GIT_COMMITTER_NAME="Hazelwood CI" GIT_COMMITTER_EMAIL="ci@hazelwood.inval
 git -C "$src" am --quiet --committer-date-is-author-date "$here"/patches/*.patch
 source_commit=$(git -C "$src" rev-parse HEAD)
 
+# Fingerprint of everything that can change the binaries: the patched source
+# tree minus files no build reads, plus the targets and this script. Upstream
+# commits that touch only docs, tests or CI keep it, and the workflow then
+# skips the build (publish-release.py --unchanged). The version label can't be
+# compared instead: -hz.U counts every upstream commit, so it changes anyway.
+code_fingerprint=$(
+  {
+    # ls-tree takes no exclude pathspecs; lines are "<mode> <type> <id>\t<path>".
+    git -C "$src" ls-tree -r "$source_commit" \
+      | grep -vE $'\t''(.*\.md|(docs|test|\.github|\.cursor|\.devcontainer|\.meshlog-review)(/.*)?)$'
+    echo "TARGETS=$TARGETS"
+    cat "$here/scripts/ci-build.sh"
+  } | sha256sum | cut -c1-16
+)
+
 {
   echo "UPSTREAM_COMMIT=$upstream_commit"
   echo "SOURCE_COMMIT=$source_commit"
+  echo "CODE_FINGERPRINT=$code_fingerprint"
   echo "RELEASE_TAG=build-${source_commit:0:8}"
   echo "TARGETS=$TARGETS"
 } > "$OUT_DIR/build.env"

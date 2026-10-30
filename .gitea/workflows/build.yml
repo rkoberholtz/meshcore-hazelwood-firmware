@@ -1,6 +1,8 @@
 # Build upstream keymindCascade + patches/ and publish a release, but only
-# when that combination hasn't been released yet. Runs daily so LoRa OTA
-# deltas between consecutive releases stay small.
+# when that combination hasn't been released yet and its firmware code differs
+# from the newest release (upstream commits touching only docs, tests or CI
+# are skipped). Runs daily so LoRa OTA deltas between consecutive releases
+# stay small.
 name: build
 
 on:
@@ -9,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Build even if this source is already released (the release is not replaced)"
+        description: "Build even if this source is already released or its code is unchanged (a release is never replaced)"
         type: boolean
         default: false
   push:
@@ -38,12 +40,16 @@ jobs:
           scripts/ci-build.sh --check-only
           cat out/build.env >> "$GITHUB_OUTPUT"
 
-      - name: Skip if already released
+      - name: Skip if already released or the code is unchanged
         id: released
         run: |
-          if [ "${{ inputs.force }}" != "true" ] &&
-             python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
             echo "Release ${{ steps.source.outputs.RELEASE_TAG }} exists; nothing to build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif python3 scripts/publish-release.py --unchanged "${{ steps.source.outputs.CODE_FINGERPRINT }}"; then
+            echo "Upstream ${{ steps.source.outputs.UPSTREAM_COMMIT }} changes no firmware code since the newest release; nothing to build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"

@@ -9,6 +9,8 @@ Usage:
   publish-release.py OUT_DIR --manifest-only     write manifest.json and .hex files
   publish-release.py OUT_DIR --publish           also create the release
   publish-release.py --exists TAG                exit 0 if the release exists, 1 if not
+  publish-release.py --unchanged FINGERPRINT     exit 0 if the newest release has this
+                                                 code fingerprint (ci-build.sh), 1 if not
 
 Publishing reads GITEA_SERVER_URL, GITEA_REPOSITORY and GITEA_TOKEN.
 """
@@ -85,6 +87,7 @@ def build_manifest(out_dir: Path) -> tuple[dict, list[Path]]:
         "firmware_version": env.get("FIRMWARE_VERSION", ""),
         "upstream_commit": env["UPSTREAM_COMMIT"],
         "source_commit": env["SOURCE_COMMIT"],
+        "code_fingerprint": env.get("CODE_FINGERPRINT", ""),
         "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "targets": {},
     }
@@ -133,6 +136,26 @@ def release_exists(tag: str) -> bool:
         raise
 
 
+def newest_fingerprint() -> str | None:
+    """code_fingerprint of the newest release, or None if it has none."""
+    repo = os.environ["GITEA_REPOSITORY"]
+    releases = [r for r in api("GET", f"/repos/{repo}/releases?limit=50") if not r.get("draft")]
+    if not releases:
+        return None
+    # Not created_at: releases from one tag push can share it. The id breaks ties.
+    newest = max(releases, key=lambda r: (r.get("published_at") or r.get("created_at", ""), r.get("id", 0)))
+    if not any(a["name"] == "manifest.json" for a in newest.get("assets", [])):
+        return None
+    url = (os.environ["GITEA_SERVER_URL"].rstrip("/") + f"/{repo}/releases/download/"
+           + urllib.parse.quote(newest["tag_name"]) + "/manifest.json")
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        manifest = json.loads(resp.read())
+    print(f"newest release {newest['tag_name']}: code fingerprint {manifest.get('code_fingerprint') or 'none'}")
+    return manifest.get("code_fingerprint") or None
+
+
 def upload(release_id: int, path: Path) -> None:
     repo = os.environ["GITEA_REPOSITORY"]
     boundary = uuid.uuid4().hex
@@ -152,7 +175,8 @@ def publish(manifest: dict, assets: list[Path]) -> None:
         return
     lines = [f"Firmware **{manifest['firmware_version']}**", "",
              f"- upstream: `{manifest['upstream_commit']}`",
-             f"- source (upstream + patches): `{manifest['source_commit']}`", ""]
+             f"- source (upstream + patches): `{manifest['source_commit']}`",
+             f"- code fingerprint: `{manifest['code_fingerprint'] or 'none'}`", ""]
     for target, info in manifest["targets"].items():
         lines.append(f"**{target}** (OTA target {info['target_id']})")
         for a in info["artifacts"]:
@@ -181,9 +205,12 @@ def main() -> int:
     mode.add_argument("--manifest-only", action="store_true")
     mode.add_argument("--publish", action="store_true")
     mode.add_argument("--exists", metavar="TAG")
+    mode.add_argument("--unchanged", metavar="FINGERPRINT")
     args = parser.parse_args()
     if args.exists:
         return 0 if release_exists(args.exists) else 1
+    if args.unchanged is not None:
+        return 0 if args.unchanged and newest_fingerprint() == args.unchanged else 1
     if args.out_dir is None:
         parser.error("OUT_DIR is required")
     manifest, assets = build_manifest(args.out_dir)
