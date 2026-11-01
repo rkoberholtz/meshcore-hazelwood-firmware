@@ -13,20 +13,20 @@ check_firmware_capabilities.py accepts capabilities listed in
 MESHCORE_LOCAL_OMIT_CAPABILITIES as deliberately omitted, and fails if a
 listed one is still present.
 ---
- local_build.sh                         | 17 +++++++++++++++++
+ local_build.sh                         | 20 ++++++++++++++++++++
  scripts/check_firmware_capabilities.py | 19 +++++++++++++++++++
- 2 files changed, 36 insertions(+)
+ 2 files changed, 39 insertions(+)
 
 diff --git a/local_build.sh b/local_build.sh
-index 5f0987a0d..ff30faeb4 100755
+index 5f0987a0d..839950b90 100755
 --- a/local_build.sh
 +++ b/local_build.sh
-@@ -37,6 +37,23 @@ case "${2:-}" in
+@@ -37,6 +37,26 @@ case "${2:-}" in
    *companion*) LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -DBLE_PIN_CODE=123456" ;;
  esac
  
-+# Hazelwood RAK4631 repeaters (KM-Test, Treebeard): no display, GPS, INA, RS232
-+# or KISS host; Treebeard's only sensor is a RAK1901 (SHTC3). Dropping the rest
++# Hazelwood RAK4631 repeaters (KM-Test, Treebeard): no display, GPS, INA, RS232,
++# KISS host or radio presets; Treebeard's only sensor is a RAK1901 (SHTC3). Dropping the rest
 +# shrinks the image by ~100 KB, which leaves more in-place room for LoRa OTA
 +# deltas. The env name must stay as is: it is the OTA target id (05F5FFAE).
 +# Upstream qualification still expects these features from the env name, so
@@ -34,6 +34,9 @@ index 5f0987a0d..ff30faeb4 100755
 +case "${2:-}" in
 +  RAK_4631_repeater_unified_lora_ota)
 +    LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -UDISPLAY_CLASS -UENV_INCLUDE_GPS -UWITH_RS232_BRIDGE -UMESH_ENABLE_HOST_KISS"
++    # Named radio presets and the optional OTA transfer diagnostics (CLI) aren't
++    # used here; leaving them out keeps the image, and so its OTA deltas, smaller.
++    LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -DMESH_ENABLE_RADIO_PRESETS=0 -DOTA_TRANSFER_DIAGNOSTICS=0"
 +    for sensor in AHTX0 BME280 BME680 BME680_BSEC BMP085 BMP280 INA219 INA226 INA260 INA3221 LPS22HB MLX90614 RAK12035 SHT4X VL53L0X; do
 +      LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -UENV_INCLUDE_${sensor}"
 +    done
