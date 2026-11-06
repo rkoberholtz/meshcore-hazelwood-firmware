@@ -11,6 +11,9 @@ Usage:
   publish-release.py --exists TAG                exit 0 if the release exists, 1 if not
   publish-release.py --unchanged FINGERPRINT     exit 0 if the newest release has this
                                                  code fingerprint (ci-build.sh), 1 if not
+  publish-release.py --behind SRC COMMIT         exit 0 if COMMIT would move upstream backwards
+                                                 (the newest release's upstream commit isn't
+                                                 an ancestor of it), 1 if not
 
 Publishing reads GITEA_SERVER_URL, GITEA_REPOSITORY and GITEA_TOKEN.
 """
@@ -174,6 +177,28 @@ def git(src: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
 
 
+def upstream_behind(src: str, new: str) -> bool:
+    """True if building upstream `new` would go back past the newest release's upstream.
+
+    Keeps -hz.U increasing when the upstream ref moves to an older commit, e.g.
+    the latest full release while the newest build came from a pre-release.
+    """
+    manifest = newest_manifest()
+    old = (manifest or {}).get("upstream_commit")
+    if not old:
+        return False
+    result = git(src, "merge-base", "--is-ancestor", old, new)
+    if result.returncode == 0:
+        return False
+    if result.returncode == 1:
+        print(f"newest release {manifest.get('release_tag')} is built on upstream {old[:9]}, "
+              f"which {new[:9]} doesn't contain")
+        return True
+    # The old commit is missing from the clone (history rewritten?): don't block.
+    print(f"warning: can't compare upstream {old[:9]} with {new[:9]}: {result.stderr.strip()}")
+    return False
+
+
 def upstream_commits(src: str, old: str, new: str, noncode: re.Pattern) -> list[tuple[str, str, bool]]:
     """(commit, subject, touches firmware code) for each non-merge commit old..new, newest first."""
     out = git(src, "log", "--no-merges", "--name-only", "--format=%x00%H%x09%s", f"{old}..{new}")
@@ -278,9 +303,12 @@ def main() -> int:
     mode.add_argument("--publish", action="store_true")
     mode.add_argument("--exists", metavar="TAG")
     mode.add_argument("--unchanged", metavar="FINGERPRINT")
+    mode.add_argument("--behind", nargs=2, metavar=("SRC", "COMMIT"))
     args = parser.parse_args()
     if args.exists:
         return 0 if release_exists(args.exists) else 1
+    if args.behind:
+        return 0 if upstream_behind(*args.behind) else 1
     if args.unchanged is not None:
         return 0 if args.unchanged and newest_fingerprint() == args.unchanged else 1
     if args.out_dir is None:

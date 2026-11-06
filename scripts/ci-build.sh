@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Hazelwood firmware: upstream keymindCascade tip + patches/*.patch,
+# Build the Hazelwood firmware: upstream's latest full release + patches/*.patch,
 # then ./local_build.sh for each target. Writes everything to $OUT_DIR and a
 # build.env with the identifiers publish-release.py and the workflow need.
 #
@@ -8,14 +8,17 @@
 #
 # Environment (all optional):
 #   UPSTREAM_URL   default https://github.com/mikecarper/MeshCore.git
-#   UPSTREAM_REF   default keymindCascade (branch, tag or commit)
+#   UPSTREAM_REF   default latest-release: the newest GitHub release of the
+#                  upstream repo that isn't a pre-release or draft. Or a
+#                  branch, tag or commit (keymindCascade = the branch tip,
+#                  pre-release commits included).
 #   TARGETS        space-separated PlatformIO envs (default: see below)
 #   WORK_DIR       default ./work      OUT_DIR  default ./out
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/mikecarper/MeshCore.git}
-UPSTREAM_REF=${UPSTREAM_REF:-keymindCascade}
+UPSTREAM_REF=${UPSTREAM_REF:-latest-release}
 TARGETS=${TARGETS:-"RAK_4631_repeater_unified_lora_ota Heltec_v3_companion_radio_full_nomqtt"}
 WORK_DIR=${WORK_DIR:-$here/work}
 OUT_DIR=${OUT_DIR:-$here/out}
@@ -29,8 +32,19 @@ mkdir -p "$WORK_DIR" "$OUT_DIR"
 # Blobless clone keeps history and tags (local_build.sh needs both) without
 # downloading every historical file.
 git clone --quiet --filter=blob:none --no-checkout "$UPSTREAM_URL" "$src"
-git -C "$src" fetch --quiet --tags origin "$UPSTREAM_REF"
-upstream_commit=$(git -C "$src" rev-parse FETCH_HEAD)
+upstream_tag=
+fetch_ref=$UPSTREAM_REF
+if [ "$UPSTREAM_REF" = latest-release ]; then
+  # GitHub's releases/latest skips pre-releases and drafts.
+  repo_path=${UPSTREAM_URL#https://github.com/}
+  repo_path=${repo_path%.git}
+  upstream_tag=$(curl -fsSL --max-time 30 "https://api.github.com/repos/$repo_path/releases/latest" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+  fetch_ref=refs/tags/$upstream_tag
+  echo "latest upstream release: $upstream_tag"
+fi
+git -C "$src" fetch --quiet --tags origin "$fetch_ref"
+upstream_commit=$(git -C "$src" rev-parse "FETCH_HEAD^{commit}")
 git -C "$src" checkout --quiet --detach "$upstream_commit"
 
 # Fixed committer identity and dates make the patched commit ids depend only
@@ -58,6 +72,7 @@ code_fingerprint=$(
 
 {
   echo "UPSTREAM_URL=$UPSTREAM_URL"
+  echo "UPSTREAM_TAG=$upstream_tag"
   echo "UPSTREAM_COMMIT=$upstream_commit"
   echo "SOURCE_COMMIT=$source_commit"
   echo "CODE_FINGERPRINT=$code_fingerprint"

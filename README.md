@@ -6,8 +6,9 @@ Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
 
 ## How it works
 
-1. `scripts/ci-build.sh` clones upstream at the tip of `keymindCascade`,
-   applies `patches/*.patch` with fixed committer data (so the same upstream
+1. `scripts/ci-build.sh` clones upstream at its latest full GitHub release
+   (pre-releases are skipped; set `UPSTREAM_REF=keymindCascade` for the
+   branch tip), applies `patches/*.patch` with fixed committer data (so the same upstream
    commit and patches always give the same source commit), and runs
    `./local_build.sh build-firmware <env>` for each target.
 2. `scripts/publish-release.py` converts every nRF52 `.uf2` to the `.hex`
@@ -20,7 +21,10 @@ Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
    which Hazelwood patches were added, changed or removed.
 3. `.gitea/workflows/build.yml` runs daily, on manual dispatch and on pushes
    that change patches or scripts. It skips the build when the release for
-   that source commit already exists, or when the code fingerprint matches
+   that source commit already exists, when the newest release's upstream
+   commit isn't an ancestor of this one (so `-hz.U` never goes backwards,
+   e.g. when the newest release was built from a pre-release), or when the
+   code fingerprint matches
    the newest release's: a hash of the patched source tree without `*.md`,
    `docs/`, `test/`, `.github/` and other files no build reads, plus the
    targets and `ci-build.sh`. Upstream commits touching only those files
