@@ -4,6 +4,55 @@ CI builds of [mikecarper/MeshCore](https://github.com/mikecarper/MeshCore)
 `keymindCascade` with the Hazelwood local changes applied, published as
 Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
 
+## Changes to upstream
+
+The patches change build settings and tooling only; no upstream firmware source
+file is edited. They add `local_build.sh`, `local_version.py` and
+`platformio.local.ini`, and edit `scripts/check_firmware_capabilities.py`.
+
+### Both targets
+
+- **Radio defaults** (0001): 919.5 MHz, BW500, SF10, CR5 instead of upstream's
+  USA Cascadia preset, to match the local mesh. Like all firmware defaults, they
+  apply only to a node without saved settings.
+- **Settings profile** (0001): the target's own defaults instead of the Cascade
+  profile.
+- **Version label** (0001, 0002, 0005): `hazelwood_repeater v<version> (core
+  v<upstream MeshCore version>)`. Companions put the version first because the
+  app shows only 19 characters. `-hz.U.L` after the version tells apart builds
+  that share an upstream version tag: U counts upstream commits since that
+  version was first tagged, L counts Hazelwood commits that change more than the
+  three added files. LoRa OTA sees only the plain version number.
+
+### RAK4631 repeater (`RAK_4631_repeater_unified_lora_ota`)
+
+- **Unused features removed** (0004): display, GPS, RS232 bridge, KISS host,
+  named radio presets, OTA transfer diagnostics, and every sensor driver except
+  SHTC3 (RAK1901), including the INA power monitors. This shrinks the image by
+  over 100 KB, leaving more room for LoRa OTA deltas. The OTA target id stays
+  the same, so existing nodes can still update.
+- **Capability check** (0004): upstream's build check expects those features, so
+  it now accepts the ones listed as deliberately removed, and fails if one is
+  still in the image.
+- **No Bluetooth PIN** (0003): the PIN setting makes upstream's RAM check reserve
+  Bluetooth memory, which puts the repeater over its limit. Only companions get it.
+
+### Heltec V3 companion (`Heltec_v3_companion_radio_full_nomqtt`)
+
+- **New target without the MQTT bridge** (0001): the stock Full Companion needs
+  more RAM than the V3 has (198 KB against 181 KB). USB, BLE, WiFi, WebConfig and
+  the LoRa OTA source are kept. Contacts are limited to 100, as in the stock build.
+- **Bluetooth PIN 123456** (0001, 0003): on boards with a display, this value means
+  a random PIN is shown on screen each session.
+
+<!-- documented patches, checked by scripts/check-readme.py
+0001-Add-Hazelwood-local-build-wrapper-and-Heltec-no-MQTT.patch 1864806a31c9
+0002-Count-only-firmware-code-commits-in-the-hz.N-build-i.patch b36ad02b64d9
+0003-Apply-BLE_PIN_CODE-only-to-companion-builds.patch 4ee8f8565c84
+0004-Trim-unused-features-from-the-Hazelwood-RAK4631-repe.patch 1d769d26ed83
+0005-Add-upstream-commits-since-the-tag-to-the-hz-build-i.patch fb31176d5a5b
+-->
+
 ## How it works
 
 1. `scripts/ci-build.sh` clones upstream at its latest full GitHub release
@@ -46,6 +95,10 @@ git fetch upstream
 git format-patch --no-signature --zero-commit -o ~/Code_Repo/meshcore-hazelwood-firmware/patches \
   upstream/keymindCascade..HEAD
 ```
+
+Then update [Changes to upstream](#changes-to-upstream). `scripts/check-readme.py`
+fails, and CI builds nothing, until that section's patch list matches `patches/`;
+it prints the new list to paste in.
 
 When upstream changes break a patch, the "Apply patches to upstream" step
 fails and no release is published. `scripts/check_firmware_capabilities.py`

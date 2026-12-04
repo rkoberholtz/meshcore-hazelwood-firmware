@@ -17,7 +17,7 @@ on:
         default: false
   push:
     branches: [main]
-    paths: ["patches/**", "scripts/**", ".gitea/workflows/**"]
+    paths: ["README.md", "patches/**", "scripts/**", ".gitea/workflows/**"]
 
 concurrency:
   group: firmware-build
@@ -34,6 +34,9 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check that the README describes the current patches
+        run: python3 scripts/check-readme.py
 
       - name: Apply patches to upstream
         id: source
