@@ -5,7 +5,12 @@ For every nRF52 .uf2 it writes the matching .hex delta base (trimmed to the
 EndF trailer, as LoRa OTA deltas need) and records its base_hash. All
 artifacts and a manifest.json describing them are attached to one release.
 
-Before publishing it builds, with motatool, the in-place delta from the newest
+Releases are ordered by firmware version (v1.19.0.1-hz.111.1: version, upstream
+commits since its tag, local commits), not publish date, so a bridge release
+built later from an older upstream commit sorts between the releases it
+bridges. "Previous release" below means the highest version under this one.
+
+Before publishing it builds, with motatool, the in-place delta from the previous
 release's image of the same target and variant to each new .hex, and records
 in the manifest and the release notes whether it fits LoRa OTA. A node can
 only reach a release over LoRa through a chain of deltas that fit, so one that
@@ -16,7 +21,7 @@ Usage:
   publish-release.py OUT_DIR --manifest-only     write manifest.json and .hex files
   publish-release.py OUT_DIR --publish           also create the release
   publish-release.py --exists TAG                exit 0 if the release exists, 1 if not
-  publish-release.py --unchanged FINGERPRINT     exit 0 if the newest release has this
+  publish-release.py --unchanged FINGERPRINT     exit 0 if the newest (highest version) release has this
                                                  code fingerprint (ci-build.sh), 1 if not
   publish-release.py --behind SRC COMMIT         exit 0 if COMMIT would move upstream backwards
                                                  (the newest release's upstream commit isn't
@@ -52,6 +57,24 @@ ENDF_TRAILER = 56
 # motatool's error when an in-place delta doesn't fit the node's flash (the same
 # string meshcore-repeater-stat-influx looks for).
 TOO_BIG = "exceeds the authenticated staging span"
+VERSION = re.compile(r"v?(\d+(?:\.\d+)*)(?:-hz\.(\d+)(?:\.(\d+))?)?")
+
+
+def version_key(label: str) -> tuple | None:
+    """Sort key for a firmware version label, or None if it isn't one."""
+    m = VERSION.match(label or "")
+    if not m:
+        return None
+    nums = tuple(int(x) for x in m[1].split("."))
+    return (nums + (0,) * (6 - len(nums)))[:6] + (int(m[2] or 0), int(m[3] or 0))
+
+
+def release_order(rel: dict) -> tuple:
+    """Sort key, oldest first: the firmware version publish() puts first in the release
+    name, then publish time and id. Releases without a readable version sort first.
+    Not created_at alone: releases from one tag push can share it; the id breaks ties."""
+    key = version_key((rel.get("name") or "").split(" ")[0])
+    return ((1, key) if key else (0, ()), rel.get("published_at") or rel.get("created_at", ""), rel.get("id", 0))
 
 
 def target_id(env: str) -> str:
@@ -158,14 +181,16 @@ def release_exists(tag: str) -> bool:
         raise
 
 
-def newest_manifest() -> dict | None:
-    """manifest.json of the newest release, or None if there is none."""
+def newest_manifest(below: str = "") -> dict | None:
+    """manifest.json of the highest-version release, or of the highest below version
+    `below` when that is a readable version. None if there is none."""
     repo = os.environ["GITEA_REPOSITORY"]
     releases = [r for r in api("GET", f"/repos/{repo}/releases?limit=50") if not r.get("draft")]
+    if (limit := version_key(below)) is not None:
+        releases = [r for r in releases if (k := release_order(r)[0])[0] and k[1] < limit]
     if not releases:
         return None
-    # Not created_at: releases from one tag push can share it. The id breaks ties.
-    newest = max(releases, key=lambda r: (r.get("published_at") or r.get("created_at", ""), r.get("id", 0)))
+    newest = max(releases, key=release_order)
     if not any(a["name"] == "manifest.json" for a in newest.get("assets", [])):
         return None
     return json.loads(download(newest["tag_name"], "manifest.json"))
@@ -358,7 +383,7 @@ def publish(manifest: dict, assets: list[Path], env: dict[str, str], out_dir: Pa
     motatool = os.environ.get("MOTATOOL", "motatool")
     if shutil.which(motatool) is None:   # a broken install must not pass as "not checked"
         raise SystemExit(f"{motatool} not found; the delta-fit check needs it")
-    prev = newest_manifest()
+    prev = newest_manifest(below=manifest["firmware_version"])
     for warning in delta_check(manifest, out_dir, prev, motatool):
         print(f"::warning::{warning}")
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -366,6 +391,9 @@ def publish(manifest: dict, assets: list[Path], env: dict[str, str], out_dir: Pa
              f"- upstream: `{manifest['upstream_commit']}`",
              f"- source (upstream + patches): `{manifest['source_commit']}`",
              f"- code fingerprint: `{manifest['code_fingerprint'] or 'none'}`", ""]
+    if not env.get("UPSTREAM_TAG"):
+        lines[-1:-1] = ["- built from a chosen upstream commit, not an upstream release "
+                        "(e.g. a bridge between two releases for LoRa OTA)"]
     for target, info in manifest["targets"].items():
         lines.append(f"**{target}** (OTA target {info['target_id']})")
         for a in info["artifacts"]:

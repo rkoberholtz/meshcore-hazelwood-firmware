@@ -16,6 +16,10 @@ on:
         description: "Build even if this source is already released, is older than the newest release's upstream, or its code is unchanged (a release is never replaced)"
         type: boolean
         default: false
+      upstream_ref:
+        description: "Build this upstream commit instead of the latest upstream release, e.g. a bridge between two releases whose LoRa OTA delta is too big. Skips the older-upstream and unchanged-code checks; a release is never replaced"
+        type: string
+        default: ""
   push:
     branches: [main]
     paths: ["README.md", "patches/**", "scripts/**", "tests/**", ".gitea/workflows/**"]
@@ -32,6 +36,7 @@ jobs:
       GITEA_SERVER_URL: ${{ gitea.server_url }}
       GITEA_REPOSITORY: ${{ gitea.repository }}
       GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+      UPSTREAM_REF: ${{ inputs.upstream_ref || 'latest-release' }}
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +53,7 @@ jobs:
           scripts/ci-build.sh --check-only
           cat out/build.env >> "$GITHUB_OUTPUT"
 
-      - name: Skip if already released, older upstream, or the code is unchanged
+      - name: Skip if already released, older upstream, or the code is unchanged (a chosen upstream_ref only skips if released)
         id: released
         run: |
           if [ "${{ inputs.force }}" = "true" ]; then
@@ -56,6 +61,9 @@ jobs:
           elif python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
             echo "Release ${{ steps.source.outputs.RELEASE_TAG }} exists; nothing to build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ inputs.upstream_ref }}" ]; then
+            echo "Building chosen upstream commit ${{ steps.source.outputs.UPSTREAM_COMMIT }}."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           elif python3 scripts/publish-release.py --behind "${{ steps.source.outputs.SOURCE_DIR }}" "${{ steps.source.outputs.UPSTREAM_COMMIT }}"; then
             echo "Upstream ${{ steps.source.outputs.UPSTREAM_TAG }} ${{ steps.source.outputs.UPSTREAM_COMMIT }} is older than the newest release's; waiting for a newer upstream release."
             echo "skip=true" >> "$GITHUB_OUTPUT"

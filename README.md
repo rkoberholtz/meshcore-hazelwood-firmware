@@ -76,6 +76,9 @@ file is edited. They add `local_build.sh`, `local_version.py` and
    LoRa only through a chain of deltas that fit, so when one doesn't, the job
    warns that nodes on the previous release need Bluetooth DFU. The release is
    still published. Tests: `python3 -m unittest discover tests`.
+   Releases are ordered by firmware version (`v1.19.0.1-hz.111.1`: version,
+   upstream commits since its tag, local commits), not publish date, so the
+   "previous" and "newest" release above are by version.
 3. `.gitea/workflows/build.yml` runs daily, on manual dispatch and on pushes
    that change patches or scripts. It skips the build when the release for
    that source commit already exists, when the newest release's upstream
@@ -119,3 +122,16 @@ PlatformIO toolchains persist in `/var/lib/gitea-runner/platformio` on the VM,
 mounted into every job as `/root/.platformio`. A manual run with **force**
 rebuilds an already released or unchanged source (useful after runner changes); it never
 replaces the existing release.
+
+## Bridge releases
+
+When the LoRa OTA delta between two releases is too big (the release notes and
+the build's warning say so), nodes can still reach the newer one over LoRa
+through bridge releases built from upstream commits in between. Find
+commits whose deltas fit by building candidates locally (`UPSTREAM_REF=<commit>
+TARGETS=<env> scripts/ci-build.sh`, then `motatool build --patch-type in-place`
+between the images), then run the workflow by hand with `upstream_ref` set to
+each commit, oldest first. Each bridge's delta check compares it with the
+release below it by version. Local builds aren't byte-identical to CI's (the
+build path ends up in the image), so a hop near the limit can come out
+differently; the bridge's release notes have the real result.
