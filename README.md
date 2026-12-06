@@ -68,6 +68,14 @@ file is edited. They add `local_build.sh`, `local_version.py` and
    release, linked to GitHub and split into code and build files versus
    docs/tests/CI only (the fingerprint's rule below), plus a full-diff link and
    which Hazelwood patches were added, changed or removed.
+   Before publishing it builds, with a pinned
+   [motatool](https://github.com/mikecarper/motatool), the in-place delta
+   from the previous release's image of the same target and variant to each
+   new one. It records the result as `delta_from_previous` in
+   `manifest.json` and in the release notes. A node reaches a release over
+   LoRa only through a chain of deltas that fit, so when one doesn't, the job
+   warns that nodes on the previous release need Bluetooth DFU. The release is
+   still published. Tests: `python3 -m unittest discover tests`.
 3. `.gitea/workflows/build.yml` runs daily, on manual dispatch and on pushes
    that change patches or scripts. It skips the build when the release for
    that source commit already exists, when the newest release's upstream

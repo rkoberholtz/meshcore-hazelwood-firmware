@@ -3,7 +3,8 @@
 # go back past the upstream commit of the newest release, and its firmware
 # code differs from the newest release (upstream commits touching only docs,
 # tests or CI are skipped). Runs daily so new upstream releases are picked up
-# promptly.
+# promptly. Each release records whether the LoRa OTA delta from the previous
+# one fits, and warns when it doesn't.
 name: build
 
 on:
@@ -17,7 +18,7 @@ on:
         default: false
   push:
     branches: [main]
-    paths: ["README.md", "patches/**", "scripts/**", ".gitea/workflows/**"]
+    paths: ["README.md", "patches/**", "scripts/**", "tests/**", ".gitea/workflows/**"]
 
 concurrency:
   group: firmware-build
@@ -37,6 +38,9 @@ jobs:
 
       - name: Check that the README describes the current patches
         run: python3 scripts/check-readme.py
+
+      - name: Test the release scripts
+        run: python3 -m unittest discover tests
 
       - name: Apply patches to upstream
         id: source
@@ -74,6 +78,27 @@ jobs:
       - name: Build
         if: steps.released.outputs.skip != 'true'
         run: scripts/ci-build.sh
+
+      # motatool builds the delta from the previous release to check that it fits
+      # LoRa OTA. Kept per revision on the persistent ~/.platformio volume, so Rust
+      # is only installed and motatool only compiled when MOTATOOL_REV changes.
+      - name: Install motatool
+        if: steps.released.outputs.skip != 'true'
+        env:
+          MOTATOOL_REV: 5d9646cb08105245fb96c28450669c58763224bb
+        run: |
+          root="$HOME/.platformio/hz-motatool-$MOTATOOL_REV"
+          if [ ! -x "$root/bin/motatool" ]; then
+            if ! command -v cargo >/dev/null; then
+              curl --proto '=https' --tlsv1.2 -fsSL --max-time 120 https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --no-modify-path
+              export PATH="$HOME/.cargo/bin:$PATH"
+            fi
+            cargo install --locked --git https://github.com/mikecarper/motatool.git \
+              --rev "$MOTATOOL_REV" --root "$root.tmp"
+            rm -rf "$root" && mv "$root.tmp" "$root"
+          fi
+          echo "MOTATOOL=$root/bin/motatool" >> "$GITHUB_ENV"
 
       - name: Publish release
         if: steps.released.outputs.skip != 'true'

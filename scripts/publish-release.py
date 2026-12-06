@@ -5,6 +5,13 @@ For every nRF52 .uf2 it writes the matching .hex delta base (trimmed to the
 EndF trailer, as LoRa OTA deltas need) and records its base_hash. All
 artifacts and a manifest.json describing them are attached to one release.
 
+Before publishing it builds, with motatool, the in-place delta from the newest
+release's image of the same target and variant to each new .hex, and records
+in the manifest and the release notes whether it fits LoRa OTA. A node can
+only reach a release over LoRa through a chain of deltas that fit, so one that
+doesn't means nodes on the previous release need Bluetooth DFU. It is reported
+as a warning; the release is still published.
+
 Usage:
   publish-release.py OUT_DIR --manifest-only     write manifest.json and .hex files
   publish-release.py OUT_DIR --publish           also create the release
@@ -15,7 +22,8 @@ Usage:
                                                  (the newest release's upstream commit isn't
                                                  an ancestor of it), 1 if not
 
-Publishing reads GITEA_SERVER_URL, GITEA_REPOSITORY and GITEA_TOKEN.
+Publishing reads GITEA_SERVER_URL, GITEA_REPOSITORY and GITEA_TOKEN, and
+MOTATOOL (default: motatool on PATH).
 """
 from __future__ import annotations
 
@@ -24,9 +32,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,6 +49,9 @@ MAX_CHANGES = 100     # commits listed per section of the release notes
 UF2_MAGIC = (0x0A324655, 0x9E5D5157)
 UF2_NOT_MAIN_FLASH = 0x00000001
 ENDF_TRAILER = 56
+# motatool's error when an in-place delta doesn't fit the node's flash (the same
+# string meshcore-repeater-stat-influx looks for).
+TOO_BIG = "exceeds the authenticated staging span"
 
 
 def target_id(env: str) -> str:
@@ -155,12 +168,85 @@ def newest_manifest() -> dict | None:
     newest = max(releases, key=lambda r: (r.get("published_at") or r.get("created_at", ""), r.get("id", 0)))
     if not any(a["name"] == "manifest.json" for a in newest.get("assets", [])):
         return None
-    url = (os.environ["GITEA_SERVER_URL"].rstrip("/") + f"/{repo}/releases/download/"
-           + urllib.parse.quote(newest["tag_name"]) + "/manifest.json")
+    return json.loads(download(newest["tag_name"], "manifest.json"))
+
+
+def download(tag: str, name: str) -> bytes:
+    """A release asset's bytes."""
+    url = (os.environ["GITEA_SERVER_URL"].rstrip("/") + f"/{os.environ['GITEA_REPOSITORY']}/releases/download/"
+           + urllib.parse.quote(tag) + "/" + urllib.parse.quote(name))
     req = urllib.request.Request(url)
     req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read())
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        return resp.read()
+
+
+def delta_check(manifest: dict, out_dir: Path, prev: dict | None, motatool: str) -> list[str]:
+    """Record on each new .hex artifact whether the in-place delta from the previous
+    release's image of the same target and variant fits LoRa OTA. Returns warnings.
+
+    Sets artifact["delta_from_previous"] = {tag, base_hash, status, ...}, status one of
+    fits (with bytes), too_big, same (identical image) or error (with message). Artifacts
+    the previous release has no image for get nothing."""
+    warnings: list[str] = []
+    if prev is None:
+        return warnings
+    prev_tag = prev.get("release_tag", "")
+    with tempfile.TemporaryDirectory() as tmp:
+        for target, info in manifest["targets"].items():
+            old_info = prev.get("targets", {}).get(target, {})
+            for a in info["artifacts"]:
+                if "base_hash" not in a:
+                    continue
+                old = next((o for o in old_info.get("artifacts", [])
+                            if "base_hash" in o and o.get("variant") == a.get("variant")), None)
+                if old is None:
+                    continue
+                res: dict = {"tag": prev_tag, "base_hash": old["base_hash"]}
+                a["delta_from_previous"] = res
+                if old["base_hash"] == a["base_hash"]:
+                    res["status"] = "same"
+                    continue
+                label = f"{target} {a.get('variant') or a['file']}"
+                try:
+                    base = Path(tmp) / f"{old['base_hash']}.hex"
+                    base.write_bytes(download(prev_tag, old["file"]))
+                    out = Path(tmp) / f"{old['base_hash']}_to_{a['base_hash']}.mota"
+                    proc = subprocess.run(
+                        [motatool, "build", "--base", str(base), "--fw", str(out_dir / target / a["file"]),
+                         "--patch-type", "in-place", "--out", str(out)],
+                        capture_output=True, text=True, timeout=600)
+                except (OSError, urllib.error.URLError, subprocess.TimeoutExpired) as err:
+                    res.update(status="error", message=str(err) or type(err).__name__)
+                    warnings.append(f"{label}: can't check the delta from {prev_tag}: {res['message']}")
+                    continue
+                text = (proc.stdout + proc.stderr).strip()
+                if proc.returncode == 0:
+                    res.update(status="fits", bytes=out.stat().st_size)
+                    print(f"{label}: LoRa delta from {prev_tag} is {res['bytes']} B")
+                elif TOO_BIG in text:
+                    res.update(status="too_big", message=text.splitlines()[-1])
+                    warnings.append(f"{label}: the delta from {prev_tag} is too big for LoRa OTA; nodes "
+                                    f"on {prev_tag} need Bluetooth DFU (or a release in between): {res['message']}")
+                else:
+                    res.update(status="error",
+                               message=text.splitlines()[-1] if text else f"motatool exit {proc.returncode}")
+                    warnings.append(f"{label}: can't check the delta from {prev_tag}: {res['message']}")
+    return warnings
+
+
+def delta_note(a: dict) -> str:
+    """Release-notes text for an artifact's delta_from_previous, or ""."""
+    d = a.get("delta_from_previous")
+    if not d:
+        return ""
+    if d["status"] == "fits":
+        return f"; LoRa delta from {d['tag']}: {d['bytes']} B"
+    if d["status"] == "same":
+        return f"; same image as {d['tag']}"
+    if d["status"] == "too_big":
+        return f"; **delta from {d['tag']} too big for LoRa OTA: Bluetooth DFU needed**"
+    return f"; delta from {d['tag']} not checked ({d['message']})"
 
 
 def newest_fingerprint() -> str | None:
@@ -263,12 +349,19 @@ def upload(release_id: int, path: Path) -> None:
         f"multipart/form-data; boundary={boundary}")
 
 
-def publish(manifest: dict, assets: list[Path], env: dict[str, str]) -> None:
+def publish(manifest: dict, assets: list[Path], env: dict[str, str], out_dir: Path) -> None:
     repo = os.environ["GITEA_REPOSITORY"]
     tag = manifest["release_tag"]
     if release_exists(tag):
         print(f"release {tag} already exists; nothing to do")
         return
+    motatool = os.environ.get("MOTATOOL", "motatool")
+    if shutil.which(motatool) is None:   # a broken install must not pass as "not checked"
+        raise SystemExit(f"{motatool} not found; the delta-fit check needs it")
+    prev = newest_manifest()
+    for warning in delta_check(manifest, out_dir, prev, motatool):
+        print(f"::warning::{warning}")
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     lines = [f"Firmware **{manifest['firmware_version']}**", "",
              f"- upstream: `{manifest['upstream_commit']}`",
              f"- source (upstream + patches): `{manifest['source_commit']}`",
@@ -277,9 +370,10 @@ def publish(manifest: dict, assets: list[Path], env: dict[str, str]) -> None:
         lines.append(f"**{target}** (OTA target {info['target_id']})")
         for a in info["artifacts"]:
             if "base_hash" in a:
-                lines.append(f"- {a.get('variant', '')} base_hash `{a['base_hash']}` ({a['body_len']} B)")
+                lines.append(f"- {a.get('variant', '')} base_hash `{a['base_hash']}` ({a['body_len']} B)"
+                             + delta_note(a))
         lines.append("")
-    lines += changes_section(manifest, env, newest_manifest())
+    lines += changes_section(manifest, env, prev)
     payload = {
         "tag_name": tag,
         "target_commitish": os.environ.get("GITHUB_SHA", ""),
@@ -317,7 +411,7 @@ def main() -> int:
     print(json.dumps({t: [a for a in i["artifacts"] if "base_hash" in a]
                       for t, i in manifest["targets"].items()}, indent=2))
     if args.publish:
-        publish(manifest, assets, read_env(args.out_dir / "build.env"))
+        publish(manifest, assets, read_env(args.out_dir / "build.env"), args.out_dir)
     return 0
 
 
