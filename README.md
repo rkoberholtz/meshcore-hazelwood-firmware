@@ -260,3 +260,12 @@ each commit, oldest first. Each bridge's delta check compares it with the
 release below it by version. Local builds aren't byte-identical to CI's (the
 build path ends up in the image), so a hop near the limit can come out
 differently; the bridge's release notes have the real result.
+
+## License
+
+The scripts, workflows, `site.toml` and patches in this repository are MIT
+licensed; see [LICENSE](LICENSE). The firmware they build is upstream
+[MeshCore](https://github.com/mikecarper/MeshCore), under its own licence
+(MIT, Copyright (c) 2025 Scott Powell / rippleradios.com), with third-party
+components under their own licences; for example, each release carries the
+espp-meshtext licence in its `.meshtext-license.txt` files.

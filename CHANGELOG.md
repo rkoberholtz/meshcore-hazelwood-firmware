@@ -7,6 +7,8 @@ list the upstream commits and patch changes it contains.
 
 ### Added
 
+- MIT licence (`LICENSE`) for this repository's own files; the firmware keeps
+  upstream's licences.
 - README: fuller "Build for your own mesh" guide (bootloader, release notes,
   following upstream) and "Adding a trim profile"; the intro no longer reads as
   Hazelwood-only.
