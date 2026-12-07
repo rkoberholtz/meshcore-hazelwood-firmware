@@ -129,6 +129,30 @@ mounted into every job as `/root/.platformio`. A manual run with **force**
 rebuilds an already released or unchanged source (useful after runner changes); it never
 replaces the existing release.
 
+## Build for your own mesh
+
+The build runs on GitHub Actions too (`.github/workflows/build.yml`), publishing
+to the repository's GitHub releases. To build for another mesh:
+
+1. Fork this repository on GitHub.
+2. Edit [`site.toml`](site.toml):
+   - `name` and `label`: your own, so your builds can't be mistaken for these.
+   - `[radio]`: your mesh's defaults, or remove the table to keep upstream's
+     USA Cascadia preset.
+   - `[companion]`: your companion flags, such as the Bluetooth PIN.
+   - `targets`: the boards you run. The RAK4631 repeater is the only target with
+     a trim profile; without one, an image is usually too big for LoRa OTA
+     updates, and nodes need Bluetooth DFU.
+3. Open the **Actions** tab, enable workflows (forks start with them off), and
+   run **build**. It then runs daily and on pushes, and publishes a release when
+   upstream's firmware code changes.
+4. Flash each node once over USB or Bluetooth: the OTAFix bootloader for its
+   board, then a release from your fork.
+5. In MeshCore Collector, set `[updates] repo` to your fork's URL.
+
+Each release's `manifest.json` (schema 1) lists the images with the
+`base_hash` and `.hex` delta base the collector builds LoRa OTA deltas from.
+
 ## Bridge releases
 
 When the LoRa OTA delta between two releases is too big (the release notes and

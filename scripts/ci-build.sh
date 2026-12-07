@@ -41,7 +41,13 @@ if [ "$UPSTREAM_REF" = latest-release ]; then
   # GitHub's releases/latest skips pre-releases and drafts.
   repo_path=${UPSTREAM_URL#https://github.com/}
   repo_path=${repo_path%.git}
-  upstream_tag=$(curl -fsSL --max-time 30 "https://api.github.com/repos/$repo_path/releases/latest" \
+  # On GitHub runners the shared IPs exhaust the anonymous rate limit, so send the
+  # workflow token there; never another forge's token.
+  auth=()
+  if [ "${RELEASE_FORGE:-}" = github ] && [ -n "${GITHUB_TOKEN:-}" ]; then
+    auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  fi
+  upstream_tag=$(curl -fsSL --max-time 30 "${auth[@]}" "https://api.github.com/repos/$repo_path/releases/latest" \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
   fetch_ref=refs/tags/$upstream_tag
   echo "latest upstream release: $upstream_tag"

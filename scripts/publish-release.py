@@ -27,8 +27,11 @@ Usage:
                                                  (the newest release's upstream commit isn't
                                                  an ancestor of it), 1 if not
 
-Publishing reads GITEA_SERVER_URL, GITEA_REPOSITORY and GITEA_TOKEN, and
-MOTATOOL (default: motatool on PATH).
+Publishes to Gitea or GitHub releases (RELEASE_FORGE=gitea|github; default gitea
+when any GITEA_* variable is set, since Gitea Actions also sets GITHUB_*):
+  Gitea:  GITEA_SERVER_URL, GITEA_REPOSITORY, GITEA_TOKEN
+  GitHub: GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_API_URL (default https://api.github.com)
+and MOTATOOL (default: motatool on PATH).
 """
 from __future__ import annotations
 
@@ -159,10 +162,38 @@ def build_manifest(out_dir: Path) -> tuple[dict, list[Path]]:
     return manifest, [path] + assets
 
 
+def forge() -> str:
+    name = os.environ.get("RELEASE_FORGE") or (
+        "gitea" if any(k.startswith("GITEA_") for k in os.environ) else "github")
+    if name not in ("gitea", "github"):
+        raise SystemExit(f"RELEASE_FORGE={name}: use gitea or github")
+    return name
+
+
+def repo() -> str:
+    return os.environ["GITEA_REPOSITORY" if forge() == "gitea" else "GITHUB_REPOSITORY"]
+
+
+def _authorize(req: urllib.request.Request) -> None:
+    if forge() == "gitea":
+        req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
+    else:
+        # Unredirected: GitHub sends asset downloads to a signed storage URL on another
+        # host, which refuses a second form of authentication and mustn't get the token.
+        req.add_unredirected_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+
+
 def api(method: str, path: str, body: bytes | None = None, content_type: str = "application/json"):
-    url = os.environ["GITEA_SERVER_URL"].rstrip("/") + "/api/v1" + path
+    """A forge API call; `path` is relative to the API root, or a full URL."""
+    if path.startswith("https://") or path.startswith("http://"):
+        url = path
+    elif forge() == "gitea":
+        url = os.environ["GITEA_SERVER_URL"].rstrip("/") + "/api/v1" + path
+    else:
+        url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/") + path
     req = urllib.request.Request(url, data=body, method=method)
-    req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
+    _authorize(req)
     req.add_header("Accept", "application/json")
     if body is not None:
         req.add_header("Content-Type", content_type)
@@ -171,22 +202,29 @@ def api(method: str, path: str, body: bytes | None = None, content_type: str = "
         return json.loads(raw) if raw else None
 
 
-def release_exists(tag: str) -> bool:
-    repo = os.environ["GITEA_REPOSITORY"]
+def get_release(tag: str) -> dict | None:
     try:
-        api("GET", f"/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}")
-        return True
+        return api("GET", f"/repos/{repo()}/releases/tags/{urllib.parse.quote(tag)}")
     except urllib.error.HTTPError as err:
         if err.code == 404:
-            return False
+            return None
         raise
+
+
+def release_exists(tag: str) -> bool:
+    return get_release(tag) is not None
+
+
+def list_releases() -> list[dict]:
+    """The 50 most recent releases, drafts left out."""
+    per_page = "limit" if forge() == "gitea" else "per_page"
+    return [r for r in api("GET", f"/repos/{repo()}/releases?{per_page}=50") if not r.get("draft")]
 
 
 def newest_manifest(below: str = "") -> dict | None:
     """manifest.json of the highest-version release, or of the highest below version
     `below` when that is a readable version. None if there is none."""
-    repo = os.environ["GITEA_REPOSITORY"]
-    releases = [r for r in api("GET", f"/repos/{repo}/releases?limit=50") if not r.get("draft")]
+    releases = list_releases()
     if (limit := version_key(below)) is not None:
         releases = [r for r in releases if (k := release_order(r)[0])[0] and k[1] < limit]
     if not releases:
@@ -199,10 +237,19 @@ def newest_manifest(below: str = "") -> dict | None:
 
 def download(tag: str, name: str) -> bytes:
     """A release asset's bytes."""
-    url = (os.environ["GITEA_SERVER_URL"].rstrip("/") + f"/{os.environ['GITEA_REPOSITORY']}/releases/download/"
-           + urllib.parse.quote(tag) + "/" + urllib.parse.quote(name))
-    req = urllib.request.Request(url)
-    req.add_header("Authorization", "token " + os.environ["GITEA_TOKEN"])
+    if forge() == "gitea":
+        url = (os.environ["GITEA_SERVER_URL"].rstrip("/") + f"/{repo()}/releases/download/"
+               + urllib.parse.quote(tag) + "/" + urllib.parse.quote(name))
+        req = urllib.request.Request(url)
+    else:
+        # The API asset URL works for private repositories too; it redirects to storage.
+        release = get_release(tag)
+        asset = next((a for a in (release or {}).get("assets", []) if a["name"] == name), None)
+        if asset is None:
+            raise FileNotFoundError(f"release {tag} has no asset {name}")
+        req = urllib.request.Request(asset["url"])
+        req.add_header("Accept", "application/octet-stream")
+    _authorize(req)
     with urllib.request.urlopen(req, timeout=300) as resp:
         return resp.read()
 
@@ -364,19 +411,22 @@ def changes_section(manifest: dict, env: dict[str, str], prev: dict | None) -> l
     return lines
 
 
-def upload(release_id: int, path: Path) -> None:
-    repo = os.environ["GITEA_REPOSITORY"]
+def upload(release: dict, path: Path) -> None:
+    name = urllib.parse.quote(path.name)
+    if forge() == "github":
+        # GitHub takes the raw bytes at the release's upload_url ("...assets{?name,label}").
+        url = release["upload_url"].split("{", 1)[0] + f"?name={name}"
+        api("POST", url, path.read_bytes(), "application/octet-stream")
+        return
     boundary = uuid.uuid4().hex
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"attachment\"; "
             f"filename=\"{path.name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
     body += path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-    name = urllib.parse.quote(path.name)
-    api("POST", f"/repos/{repo}/releases/{release_id}/assets?name={name}", body,
+    api("POST", f"/repos/{repo()}/releases/{release['id']}/assets?name={name}", body,
         f"multipart/form-data; boundary={boundary}")
 
 
 def publish(manifest: dict, assets: list[Path], env: dict[str, str], out_dir: Path) -> None:
-    repo = os.environ["GITEA_REPOSITORY"]
     tag = manifest["release_tag"]
     if release_exists(tag):
         print(f"release {tag} already exists; nothing to do")
@@ -405,16 +455,17 @@ def publish(manifest: dict, assets: list[Path], env: dict[str, str], out_dir: Pa
     lines += changes_section(manifest, env, prev)
     payload = {
         "tag_name": tag,
-        "target_commitish": os.environ.get("GITHUB_SHA", ""),
         "name": f"{manifest['firmware_version']} ({tag})",
         "body": "\n".join(lines),
         "draft": False,
         "prerelease": False,
     }
-    release = api("POST", f"/repos/{repo}/releases", json.dumps(payload).encode())
+    if os.environ.get("GITHUB_SHA"):
+        payload["target_commitish"] = os.environ["GITHUB_SHA"]
+    release = api("POST", f"/repos/{repo()}/releases", json.dumps(payload).encode())
     for path in assets:
         print(f"uploading {path.name}")
-        upload(release["id"], path)
+        upload(release, path)
     print(f"published {tag}")
 
 

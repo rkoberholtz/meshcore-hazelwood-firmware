@@ -22,7 +22,7 @@ on:
         default: ""
   push:
     branches: [main]
-    paths: ["README.md", "patches/**", "scripts/**", "tests/**", ".gitea/workflows/**"]
+    paths: ["README.md", "site.toml", "patches/**", "scripts/**", "tests/**", ".gitea/workflows/**"]
 
 concurrency:
   group: firmware-build

@@ -1,0 +1,133 @@
+# Build upstream's latest full (non-pre-release) release + patches/ and publish
+# a release, but only when that combination hasn't been released yet, doesn't
+# go back past the upstream commit of the newest release, and its firmware
+# code differs from the newest release (upstream commits touching only docs,
+# tests or CI are skipped). Runs daily so new upstream releases are picked up
+# promptly. Each release records whether the LoRa OTA delta from the previous
+# one fits, and warns when it doesn't.
+# GitHub Actions copy of .gitea/workflows/build.yml, for forks on GitHub (Gitea
+# ignores .github/workflows while .gitea/workflows exists). Differences: releases
+# go to this repository's GitHub releases through GITHUB_TOKEN, and PlatformIO
+# and motatool are kept with actions/cache instead of a persistent volume.
+name: build
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even if this source is already released, is older than the newest release's upstream, or its code is unchanged (a release is never replaced)"
+        type: boolean
+        default: false
+      upstream_ref:
+        description: "Build this upstream commit instead of the latest upstream release, e.g. a bridge between two releases whose LoRa OTA delta is too big. Skips the older-upstream and unchanged-code checks; a release is never replaced"
+        type: string
+        default: ""
+  push:
+    branches: [main]
+    paths: ["README.md", "site.toml", "patches/**", "scripts/**", "tests/**", ".github/workflows/**"]
+
+concurrency:
+  group: firmware-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write     # create releases and upload their assets
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      RELEASE_FORGE: github
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MOTATOOL_REV: 5d9646cb08105245fb96c28450669c58763224bb
+      UPSTREAM_REF: ${{ inputs.upstream_ref || 'latest-release' }}
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the README describes the current patches
+        run: python3 scripts/check-readme.py
+
+      - name: Test the release scripts
+        run: python3 -m unittest discover tests
+
+      - name: Apply patches to upstream
+        id: source
+        run: |
+          scripts/ci-build.sh --check-only
+          cat out/build.env >> "$GITHUB_OUTPUT"
+
+      - name: Skip if already released, older upstream, or the code is unchanged (a chosen upstream_ref only skips if released)
+        id: released
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
+            echo "Release ${{ steps.source.outputs.RELEASE_TAG }} exists; nothing to build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ inputs.upstream_ref }}" ]; then
+            echo "Building chosen upstream commit ${{ steps.source.outputs.UPSTREAM_COMMIT }}."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif python3 scripts/publish-release.py --behind "${{ steps.source.outputs.SOURCE_DIR }}" "${{ steps.source.outputs.UPSTREAM_COMMIT }}"; then
+            echo "Upstream ${{ steps.source.outputs.UPSTREAM_TAG }} ${{ steps.source.outputs.UPSTREAM_COMMIT }} is older than the newest release's; waiting for a newer upstream release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif python3 scripts/publish-release.py --unchanged "${{ steps.source.outputs.CODE_FINGERPRINT }}"; then
+            echo "Upstream ${{ steps.source.outputs.UPSTREAM_COMMIT }} changes no firmware code since the newest release; nothing to build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install PlatformIO
+        if: steps.released.outputs.skip != 'true'
+        run: |
+          python3 -m venv "$HOME/pio-venv"
+          "$HOME/pio-venv/bin/pip" install --quiet platformio==6.2.0 intelhex==2.3.0 zopfli==0.4.3
+          echo "$HOME/pio-venv/bin" >> "$GITHUB_PATH"
+
+      # Toolchains and packages. A new entry is saved after every build (caches are
+      # immutable); restore-keys picks up the latest, so downloads only repeat when
+      # something changed. GitHub evicts old entries past the repository's limit.
+      - name: Restore PlatformIO cache
+        if: steps.released.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: platformio-${{ runner.os }}-
+
+      - name: Build
+        if: steps.released.outputs.skip != 'true'
+        run: scripts/ci-build.sh
+
+      # motatool builds the delta from the previous release to check that it fits
+      # LoRa OTA. Cached per revision, so it is only compiled when MOTATOOL_REV changes.
+      - name: Restore motatool cache
+        if: steps.released.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/motatool-${{ env.MOTATOOL_REV }}
+          key: motatool-${{ runner.os }}-${{ env.MOTATOOL_REV }}
+
+      - name: Install motatool
+        if: steps.released.outputs.skip != 'true'
+        run: |
+          root="$HOME/motatool-$MOTATOOL_REV"
+          if [ ! -x "$root/bin/motatool" ]; then
+            if ! command -v cargo >/dev/null; then
+              curl --proto '=https' --tlsv1.2 -fsSL --max-time 120 https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --no-modify-path
+              export PATH="$HOME/.cargo/bin:$PATH"
+            fi
+            cargo install --locked --git https://github.com/mikecarper/motatool.git \
+              --rev "$MOTATOOL_REV" --root "$root.tmp"
+            rm -rf "$root" && mv "$root.tmp" "$root"
+          fi
+          echo "MOTATOOL=$root/bin/motatool" >> "$GITHUB_ENV"
+
+      - name: Publish release
+        if: steps.released.outputs.skip != 'true'
+        run: python3 scripts/publish-release.py out --publish

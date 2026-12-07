@@ -7,6 +7,11 @@ list the upstream commits and patch changes it contains.
 
 ### Added
 
+- GitHub Actions workflow (`.github/workflows/build.yml`) and GitHub release
+  publishing, so a fork on GitHub builds and publishes its own releases.
+  `publish-release.py` picks Gitea or GitHub from the environment
+  (`RELEASE_FORGE`); the Gitea build is unchanged. README: "Build for your own
+  mesh".
 - `site.toml` holds everything specific to this mesh: name and build label,
   upstream repository, settings profile, radio defaults, companion flags,
   targets and their feature trims. `scripts/site.py` checks it and passes it to
@@ -28,6 +33,8 @@ list the upstream commits and patch changes it contains.
 
 ### Changed
 
+- A change to `site.toml` alone now starts a build (it was missing from the
+  push paths).
 - Release ordering accepts any build label (`-<label>.U.L`), not only `-hz`.
 - Releases are ordered by firmware version instead of publish date, so a
   bridge published later sorts between the releases it bridges. The skip
