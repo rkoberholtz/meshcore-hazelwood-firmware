@@ -7,6 +7,9 @@ list the upstream commits and patch changes it contains.
 
 ### Added
 
+- README: fuller "Build for your own mesh" guide (bootloader, release notes,
+  following upstream) and "Adding a trim profile"; the intro no longer reads as
+  Hazelwood-only.
 - README: "Release manifest" documents `manifest.json` schema 1, the format
   MeshCore Collector reads.
 - GitHub Actions workflow (`.github/workflows/build.yml`) and GitHub release

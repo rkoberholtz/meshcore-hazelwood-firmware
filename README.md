@@ -1,8 +1,14 @@
 # Hazelwood firmware builds
 
 CI builds of [mikecarper/MeshCore](https://github.com/mikecarper/MeshCore)
-`keymindCascade` with the Hazelwood local changes applied, published as
-Gitea releases. The Hazelwood mesh collector deploys them to the nodes.
+`keymindCascade` with a small set of local patches and one mesh's settings
+([`site.toml`](site.toml)), published as releases that MeshCore Collector can
+deploy to nodes over LoRa OTA. The RAK4631 repeater build leaves out features
+the mesh doesn't use, which makes its image about 100 KB smaller than
+upstream's and leaves room for LoRa OTA deltas.
+
+This copy builds for the Hazelwood mesh and publishes to its Gitea. To build
+for your own mesh, see [Build for your own mesh](#build-for-your-own-mesh).
 
 ## Changes to upstream
 
@@ -134,6 +140,11 @@ replaces the existing release.
 The build runs on GitHub Actions too (`.github/workflows/build.yml`), publishing
 to the repository's GitHub releases. To build for another mesh:
 
+Why bother: upstream's own LoRa OTA images for internal-flash boards like the
+RAK4631 leave too little free flash for most update deltas between releases,
+so nodes would need Bluetooth DFU for nearly every update. Trimming the
+features you don't use is what makes LoRa OTA practical.
+
 1. Fork this repository on GitHub.
 2. Edit [`site.toml`](site.toml):
    - `name` and `label`: your own, so your builds can't be mistaken for these.
@@ -146,9 +157,45 @@ to the repository's GitHub releases. To build for another mesh:
 3. Open the **Actions** tab, enable workflows (forks start with them off), and
    run **build**. It then runs daily and on pushes, and publishes a release when
    upstream's firmware code changes.
-4. Flash each node once over USB or Bluetooth: the OTAFix bootloader for its
-   board, then a release from your fork.
-5. In MeshCore Collector, set `[updates] repo` to your fork's URL.
+4. Flash each node once over USB or Bluetooth: the
+   [OTAFix bootloader](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases)
+   for its board (LoRa OTA needs it; releases here don't include one), then a
+   release from your fork. Releases carry the `.uf2` (USB) and `.zip`
+   (Bluetooth DFU) of each image.
+5. In MeshCore Collector, set `[updates] repo` to your fork's URL. Its later
+   updates then go over LoRa OTA from the collector.
+
+Each release's notes say whether the delta from the previous release fits LoRa
+OTA. When it doesn't, nodes need Bluetooth DFU for that update, or a
+[bridge release](#bridge-releases) in between.
+
+To follow upstream, nothing is needed: the daily run builds each new upstream
+release. When a patch stops applying, the run fails; see
+[Changing the local patches](#changing-the-local-patches).
+
+### Adding a trim profile
+
+A trim profile is a target's `flags` and `omit_capabilities` in `site.toml`.
+To make one for another board:
+
+1. List what the board's environment compiles in: its `build_flags` in upstream's
+   `variants/<board>/platformio.ini` and the shared settings it extends. Drivers
+   are mostly `ENV_INCLUDE_*` defines.
+2. Add `-U<NAME>` to `flags` for each feature or driver your nodes don't use
+   (`-UENV_INCLUDE_BME280`, `-UDISPLAY_CLASS`), or `-D<NAME>=0` for switches
+   such as `MESH_ENABLE_RADIO_PRESETS`. Keep the environment name: it is the
+   node's LoRa OTA target.
+3. Build it: `TARGETS=<env> scripts/ci-build.sh` (Linux, or macOS with
+   `brew install bash flock coreutils gnu-sed`, and PlatformIO), or push and
+   let CI build it.
+4. Upstream's capability check fails for each feature the environment promises
+   but the image no longer has: `capability check failed: sensor.gps promised
+   but ... is absent`. Add those names to `omit_capabilities`. A name listed
+   there that is still in the image also fails, so the list can't go stale.
+5. Check the result: `<image>.memory.json` gives the flash used, and the
+   release notes give the delta from the previous release. To try a delta
+   yourself: `motatool build --base old.hex --fw new.hex --patch-type in-place
+   --out x.mota`. "exceeds the authenticated staging span" means it is too big.
 
 ## Release manifest
 
