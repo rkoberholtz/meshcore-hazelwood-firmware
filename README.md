@@ -150,8 +150,56 @@ to the repository's GitHub releases. To build for another mesh:
    board, then a release from your fork.
 5. In MeshCore Collector, set `[updates] repo` to your fork's URL.
 
-Each release's `manifest.json` (schema 1) lists the images with the
-`base_hash` and `.hex` delta base the collector builds LoRa OTA deltas from.
+## Release manifest
+
+Every release carries a `manifest.json`, written by `scripts/publish-release.py`.
+MeshCore Collector reads only this file and the `.hex` files it names. The format
+is versioned by `schema`: a change that would break a reader gets a new schema
+number, and the collector skips (and reports) releases with a schema it doesn't
+know. Fields can be added without a new schema; readers ignore ones they don't
+know.
+
+Schema 1:
+
+```json
+{
+  "schema": 1,
+  "release_tag": "build-29bab592",
+  "firmware_version": "v1.19.0.1-hz.111.1",
+  "upstream_commit": "<sha>",
+  "source_commit": "<sha of upstream + patches>",
+  "code_fingerprint": "<16 hex>",
+  "patches": {"0001-....patch": "<sha256>"},
+  "built_at": "2026-12-06T20:00:00Z",
+  "targets": {
+    "RAK_4631_repeater_unified_lora_ota": {
+      "target_id": "0x05F5FFAE",
+      "artifacts": [
+        {"file": "<env>-full-ota-<version>-<commit8>.hex", "size": 1712345, "sha256": "<hex>",
+         "variant": "full-ota", "body_len": 610140, "base_hash": "0B78C0AB6F5F34D8",
+         "delta_from_previous": {"tag": "build-...", "base_hash": "...", "status": "fits", "bytes": 125255}},
+        {"file": "<env>-full-ota-<version>-<commit8>.uf2", "size": 1220608, "sha256": "<hex>", "variant": "full-ota"}
+      ]
+    }
+  }
+}
+```
+
+- `firmware_version`: `v<upstream version>-<label>.U.L`, as the node reports it.
+  The collector orders releases by it.
+- `targets`: keyed by PlatformIO environment, which is also the LoRa OTA target
+  (`target_id`).
+- `artifacts`: every file of the target's build, each a release asset.
+  - `variant`: `full-ota` or `reduced-ota`, when the file is one.
+  - `base_hash` and `body_len` mark a LoRa OTA delta base. The file is an Intel
+    HEX image ending in an `EndF` trailer. `base_hash` is the first 8 bytes of
+    the SHA-256 of the image before the trailer, as 16 uppercase hex digits:
+    what a node reports in `ota self`. The collector uses only entries with a
+    `base_hash`, a `variant` and a plain `.hex` file name.
+  - `delta_from_previous` (optional): whether the in-place delta from the
+    previous release's image of the same target and variant fits LoRa OTA.
+    `status` is `fits` (with `bytes`), `too_big` or `error` (with `message`), or
+    `same` (identical image).
 
 ## Bridge releases
 

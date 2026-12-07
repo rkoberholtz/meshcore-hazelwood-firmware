@@ -7,6 +7,8 @@ list the upstream commits and patch changes it contains.
 
 ### Added
 
+- README: "Release manifest" documents `manifest.json` schema 1, the format
+  MeshCore Collector reads.
 - GitHub Actions workflow (`.github/workflows/build.yml`) and GitHub release
   publishing, so a fork on GitHub builds and publishes its own releases.
   `publish-release.py` picks Gitea or GitHub from the environment
