@@ -51,12 +51,12 @@ and passes it to `local_build.sh` for each target.
   a random PIN is shown on screen each session.
 
 <!-- documented patches, checked by scripts/check-readme.py
-0001-Add-Hazelwood-local-build-wrapper-and-Heltec-no-MQTT.patch 1864806a31c9
+0001-Add-Hazelwood-local-build-wrapper-and-Heltec-no-MQTT.patch 9e6b21e78a15
 0002-Count-only-firmware-code-commits-in-the-hz.N-build-i.patch b36ad02b64d9
 0003-Apply-BLE_PIN_CODE-only-to-companion-builds.patch 4ee8f8565c84
-0004-Trim-unused-features-from-the-Hazelwood-RAK4631-repe.patch 1d769d26ed83
+0004-Trim-unused-features-from-the-Hazelwood-RAK4631-repe.patch 56797b331c07
 0005-Add-upstream-commits-since-the-tag-to-the-hz-build-i.patch fb31176d5a5b
-0006-Read-the-site-s-build-settings-from-the-environment.patch 2a209618a415
+0006-Read-the-site-s-build-settings-from-the-environment.patch 12b461ab821a
 -->
 
 ## How it works
@@ -106,10 +106,10 @@ The patches are the Hazelwood commits on top of upstream. To change them,
 edit the commits in a MeshCore checkout and re-export:
 
 ```sh
-cd ~/Code_Repo/MeshCore
+cd ~/MeshCore   # your MeshCore checkout with the local commits
 git fetch upstream
 # rebase or cherry-pick the local commits onto upstream/keymindCascade, then:
-git format-patch --no-signature --zero-commit -o ~/Code_Repo/meshcore-hazelwood-firmware/patches \
+git format-patch --no-signature --zero-commit -o /path/to/meshcore-hazelwood-firmware/patches \
   upstream/keymindCascade..HEAD
 ```
 
@@ -123,9 +123,9 @@ fails and no release is published. `scripts/check_firmware_capabilities.py`
 
 ## Runner
 
-`vm-gitrunner-p01` (Debian 13 VM, gitea-runner, Docker). One job at a time.
-PlatformIO toolchains persist in `/var/lib/gitea-runner/platformio` on the VM,
-mounted into every job as `/root/.platformio`. A manual run with **force**
+A self-hosted Gitea runner (Debian VM, Docker), one job at a time.
+PlatformIO toolchains persist in a directory on the VM, mounted into every
+job as `/root/.platformio`. A manual run with **force**
 rebuilds an already released or unchanged source (useful after runner changes); it never
 replaces the existing release.
 

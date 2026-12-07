@@ -25,8 +25,8 @@ index 5f0987a0d..839950b90 100755
    *companion*) LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -DBLE_PIN_CODE=123456" ;;
  esac
  
-+# Hazelwood RAK4631 repeaters (KM-Test, Treebeard): no display, GPS, INA, RS232,
-+# KISS host or radio presets; Treebeard's only sensor is a RAK1901 (SHTC3). Dropping the rest
++# Hazelwood RAK4631 repeaters: no display, GPS, INA, RS232,
++# KISS host or radio presets; their only sensor is a RAK1901 (SHTC3). Dropping the rest
 +# shrinks the image by ~100 KB, which leaves more in-place room for LoRa OTA
 +# deltas. The env name must stay as is: it is the OTA target id (05F5FFAE).
 +# Upstream qualification still expects these features from the env name, so

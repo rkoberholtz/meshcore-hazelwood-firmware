@@ -5,7 +5,7 @@ Subject: [PATCH 5/5] Add upstream commits since the tag to the -hz build
  identifier
 
 Builds on newer upstream code kept the same -hz.N label because N counted
-only local commits, so KM-Test's v1.18.0.2-hz.1 and the CI release of a
+only local commits, so a node's v1.18.0.2-hz.1 and the CI release of a
 later upstream were indistinguishable. The identifier is now -hz.U.L: U
 upstream commits past the version tag, L local firmware-code commits.
 

@@ -46,7 +46,7 @@ index 000000000..c37cf3191
 +#
 +# Defaults baked in (edit the list below to change them):
 +#   Radio  919.5 MHz / BW500 / SF10 / CR5  (matches the local mesh;
-+#          Hazelwood KM-Test repeater)
++#          Hazelwood repeaters)
 +#   BLE    PIN code macro 123456 (on display boards such as Heltec V3 the
 +#          firmware treats 123456 as "show a random PIN on screen each
 +#          session"; set a fixed PIN at runtime from the app/CLI instead)

@@ -29,7 +29,7 @@ index edfb3a027..c037239dc 100755
  #
 -# Defaults baked in (edit the list below to change them):
 -#   Radio  919.5 MHz / BW500 / SF10 / CR5  (matches the local mesh;
--#          Hazelwood KM-Test repeater)
+-#          Hazelwood repeaters)
 -#   BLE    PIN code macro 123456, companion targets only (on display boards such as Heltec V3 the
 -#          firmware treats 123456 as "show a random PIN on screen each
 -#          session"; set a fixed PIN at runtime from the app/CLI instead)
@@ -83,8 +83,8 @@ index edfb3a027..c037239dc 100755
  esac
 +[ "${#LOCAL_FW_LABEL}" -le 8 ] || { echo "local_build.sh: LOCAL_FW_LABEL must be 1-8 lowercase letters" >&2; exit 1; }
  
--# Hazelwood RAK4631 repeaters (KM-Test, Treebeard): no display, GPS, INA, RS232,
--# KISS host or radio presets; Treebeard's only sensor is a RAK1901 (SHTC3). Dropping the rest
+-# Hazelwood RAK4631 repeaters: no display, GPS, INA, RS232,
+-# KISS host or radio presets; their only sensor is a RAK1901 (SHTC3). Dropping the rest
 -# shrinks the image by ~100 KB, which leaves more in-place room for LoRa OTA
 -# deltas. The env name must stay as is: it is the OTA target id (05F5FFAE).
 -# Upstream qualification still expects these features from the env name, so
