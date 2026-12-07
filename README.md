@@ -10,14 +10,19 @@ The patches change build settings and tooling only; no upstream firmware source
 file is edited. They add `local_build.sh`, `local_version.py` and
 `platformio.local.ini`, and edit `scripts/check_firmware_capabilities.py`.
 
+The values specific to this mesh (radio defaults, settings profile, Bluetooth
+PIN, targets, feature trims, the `hazelwood` name and `hz` label) live in
+[`site.toml`](site.toml), not in the patches (0006). `scripts/site.py` checks it
+and passes it to `local_build.sh` for each target.
+
 ### Both targets
 
-- **Radio defaults** (0001): 919.5 MHz, BW500, SF10, CR5 instead of upstream's
+- **Radio defaults** (`site.toml` `[radio]`): 919.5 MHz, BW500, SF10, CR5 instead of upstream's
   USA Cascadia preset, to match the local mesh. Like all firmware defaults, they
   apply only to a node without saved settings.
-- **Settings profile** (0001): the target's own defaults instead of the Cascade
+- **Settings profile** (`site.toml` `profile`): the target's own defaults instead of the Cascade
   profile.
-- **Version label** (0001, 0002, 0005): `hazelwood_repeater v<version> (core
+- **Version label** (0001, 0002, 0005; `name` and `label` in `site.toml`): `hazelwood_repeater v<version> (core
   v<upstream MeshCore version>)`. Companions put the version first because the
   app shows only 19 characters. `-hz.U.L` after the version tells apart builds
   that share an upstream version tag: U counts upstream commits since that
@@ -26,15 +31,15 @@ file is edited. They add `local_build.sh`, `local_version.py` and
 
 ### RAK4631 repeater (`RAK_4631_repeater_unified_lora_ota`)
 
-- **Unused features removed** (0004): display, GPS, RS232 bridge, KISS host,
+- **Unused features removed** (`site.toml` target `flags`): display, GPS, RS232 bridge, KISS host,
   named radio presets, OTA transfer diagnostics, and every sensor driver except
   SHTC3 (RAK1901), including the INA power monitors. This shrinks the image by
   over 100 KB, leaving more room for LoRa OTA deltas. The OTA target id stays
   the same, so existing nodes can still update.
 - **Capability check** (0004): upstream's build check expects those features, so
-  it now accepts the ones listed as deliberately removed, and fails if one is
+  it now accepts the ones listed as deliberately removed (`omit_capabilities`), and fails if one is
   still in the image.
-- **No Bluetooth PIN** (0003): the PIN setting makes upstream's RAM check reserve
+- **No Bluetooth PIN** (0003; the PIN is in `site.toml` `[companion]`): the PIN setting makes upstream's RAM check reserve
   Bluetooth memory, which puts the repeater over its limit. Only companions get it.
 
 ### Heltec V3 companion (`Heltec_v3_companion_radio_full_nomqtt`)
@@ -42,7 +47,7 @@ file is edited. They add `local_build.sh`, `local_version.py` and
 - **New target without the MQTT bridge** (0001): the stock Full Companion needs
   more RAM than the V3 has (198 KB against 181 KB). USB, BLE, WiFi, WebConfig and
   the LoRa OTA source are kept. Contacts are limited to 100, as in the stock build.
-- **Bluetooth PIN 123456** (0001, 0003): on boards with a display, this value means
+- **Bluetooth PIN 123456** (`site.toml` `[companion]`): on boards with a display, this value means
   a random PIN is shown on screen each session.
 
 <!-- documented patches, checked by scripts/check-readme.py
@@ -51,6 +56,7 @@ file is edited. They add `local_build.sh`, `local_version.py` and
 0003-Apply-BLE_PIN_CODE-only-to-companion-builds.patch 4ee8f8565c84
 0004-Trim-unused-features-from-the-Hazelwood-RAK4631-repe.patch 1d769d26ed83
 0005-Add-upstream-commits-since-the-tag-to-the-hz-build-i.patch fb31176d5a5b
+0006-Read-the-site-s-build-settings-from-the-environment.patch 2a209618a415
 -->
 
 ## How it works
@@ -91,8 +97,8 @@ file is edited. They add `local_build.sh`, `local_version.py` and
    therefore publish nothing. (Comparing the binaries wouldn't work: the
    `-hz.U` in the version label counts every upstream commit.)
 
-Targets: `RAK_4631_repeater_unified_lora_ota` (trimmed, see patch 0004) and
-`Heltec_v3_companion_radio_full_nomqtt`. Override with `TARGETS=...`.
+Targets: `site.toml`'s `[[targets]]`, here `RAK_4631_repeater_unified_lora_ota`
+(trimmed) and `Heltec_v3_companion_radio_full_nomqtt`. Override with `TARGETS=...`.
 
 ## Changing the local patches
 

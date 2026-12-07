@@ -41,6 +41,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # scripts/site.py reads site.toml with tomllib (Python 3.11+); older
+      # runner images get the tomli backport instead.
+      - name: TOML support for site.toml
+        run: |
+          python3 --version
+          python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet tomli \
+            || python3 -m pip install --quiet --break-system-packages tomli
+
       - name: Check that the README describes the current patches
         run: python3 scripts/check-readme.py
 

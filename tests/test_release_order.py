@@ -46,6 +46,11 @@ class Ordering(unittest.TestCase):
         self.assertEqual(sorted(labels, key=pr.version_key), labels)
         self.assertIsNone(pr.version_key("build-1234"))
 
+    def test_version_key_any_site_label(self):
+        self.assertEqual(pr.version_key("v1.19.0.1-pdx.111.2"), pr.version_key("v1.19.0.1-hz.111.2"))
+        self.assertLess(pr.version_key("v1.19.0.1-pdx.111.1"), pr.version_key("v1.19.0.1-pdx.112.0"))
+        self.assertEqual(pr.version_key("v1.19.0.1-halo-keymind-cascade-dev-d63a64a0"), pr.version_key("v1.19.0.1"))
+
     def test_newest_is_highest_version_not_last_published(self):
         self.assertEqual(self.newest(), "build-9db3616e")
 

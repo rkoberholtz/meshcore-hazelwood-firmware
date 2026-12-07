@@ -7,6 +7,14 @@ list the upstream commits and patch changes it contains.
 
 ### Added
 
+- `site.toml` holds everything specific to this mesh: name and build label,
+  upstream repository, settings profile, radio defaults, companion flags,
+  targets and their feature trims. `scripts/site.py` checks it and passes it to
+  `local_build.sh`; patch 0006 makes the wrapper read these settings instead of
+  building them in. The builds are unchanged: the same flags reach `build.sh`.
+  A change to `site.toml` changes the code fingerprint, so it starts a release.
+- CI installs `tomli` when the runner's Python is older than 3.11.
+
 - Each release checks whether the LoRa OTA delta from the previous release
   fits, for every nRF52 image. The result goes in `manifest.json`
   (`delta_from_previous`) and the release notes. When the delta doesn't fit,
@@ -20,6 +28,7 @@ list the upstream commits and patch changes it contains.
 
 ### Changed
 
+- Release ordering accepts any build label (`-<label>.U.L`), not only `-hz`.
 - Releases are ordered by firmware version instead of publish date, so a
   bridge published later sorts between the releases it bridges. The skip
   checks compare with the highest version; the release notes and the delta

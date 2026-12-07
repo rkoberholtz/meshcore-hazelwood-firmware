@@ -1,0 +1,60 @@
+# Site settings for this firmware build: everything specific to one mesh.
+# To build for your own mesh, fork this repository and edit this file (see
+# README.md, "Build for your own mesh"). scripts/site.py checks it and hands it
+# to the build; a change here changes the firmware, so it starts a new release.
+
+# The name in the version label: "hazelwood_repeater v1.19.0.1-hz.111.1 (core
+# v1.19.0)" on repeaters, "v1.19.0.1-hz.111.1 hazelwood (core v1.19.0)" on
+# companions. Lowercase letters, digits and _.
+name = "hazelwood"
+
+# The build identifier after the version: -<label>.U.L tells apart builds that
+# share an upstream version tag. 1-8 lowercase letters. MeshCore Collector reads
+# it to order releases and to decide whether a release is an upgrade.
+label = "hz"
+
+# The upstream repository to build; its latest full release is built.
+upstream = "https://github.com/mikecarper/MeshCore.git"
+
+# The settings profile build.sh applies ("default" = each target's own
+# defaults). Leave it out for upstream's (Cascade).
+profile = "default"
+
+# Firmware radio defaults, for a node without saved settings. Leave the table
+# out to keep upstream's preset (USA Cascadia).
+[radio]
+freq = 919.5    # MHz
+bw = 500        # kHz
+sf = 10
+cr = 5
+
+# Extra build flags for every companion target.
+[companion]
+# 123456 on a board with a display means a random PIN shown each session.
+flags = ["-DBLE_PIN_CODE=123456"]
+
+# The PlatformIO environments to build, in order. "flags" are added to that
+# target's build; "omit_capabilities" lists the features those flags remove,
+# which upstream's capability check would otherwise require.
+[[targets]]
+# RAK4631 repeaters: no display, GPS, INA, RS232, KISS host, radio presets or
+# OTA transfer diagnostics, and only the SHTC3 (RAK1901) sensor. About 100 KB
+# smaller, which leaves room for LoRa OTA deltas. Keep the env name: it is the
+# OTA target id (05F5FFAE).
+env = "RAK_4631_repeater_unified_lora_ota"
+flags = [
+    "-UDISPLAY_CLASS", "-UENV_INCLUDE_GPS", "-UWITH_RS232_BRIDGE", "-UMESH_ENABLE_HOST_KISS",
+    "-DMESH_ENABLE_RADIO_PRESETS=0", "-DOTA_TRANSFER_DIAGNOSTICS=0",
+    "-UENV_INCLUDE_AHTX0", "-UENV_INCLUDE_BME280", "-UENV_INCLUDE_BME680", "-UENV_INCLUDE_BME680_BSEC",
+    "-UENV_INCLUDE_BMP085", "-UENV_INCLUDE_BMP280", "-UENV_INCLUDE_INA219", "-UENV_INCLUDE_INA226",
+    "-UENV_INCLUDE_INA260", "-UENV_INCLUDE_INA3221", "-UENV_INCLUDE_LPS22HB", "-UENV_INCLUDE_MLX90614",
+    "-UENV_INCLUDE_RAK12035", "-UENV_INCLUDE_SHT4X", "-UENV_INCLUDE_VL53L0X",
+]
+omit_capabilities = [
+    "bridge.rs232", "bridge.rs232.merged", "sensor.gps", "sensor.ina219", "sensor.ina226",
+    "sensor.ina260", "sensor.ina3221", "radio2.kiss.host", "radio2.kiss.usb",
+]
+
+[[targets]]
+# Heltec V3 Full Companion without the MQTT bridge (patch 0001 adds this env).
+env = "Heltec_v3_companion_radio_full_nomqtt"

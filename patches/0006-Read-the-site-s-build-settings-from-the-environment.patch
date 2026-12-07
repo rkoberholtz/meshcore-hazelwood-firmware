@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Rich O." <rich@rickelobe.com>
+Date: Sun, 6 Dec 2026 20:00:00 -0500
+Subject: [PATCH] Read the site's build settings from the environment
+
+local_build.sh no longer builds in one site's radio defaults, settings profile,
+companion and per-target flags, name or -hz label: LOCAL_FW_NAME and
+LOCAL_FW_LABEL are required, the rest optional (unset keeps upstream's radio
+preset and profile). The build repo sets them from its site.toml.
+---
+ local_build.sh   | 93 ++++++++++++++++++++++++------------------------
+ local_version.py | 12 +++----
+ 2 files changed, 52 insertions(+), 53 deletions(-)
+
+diff --git a/local_build.sh b/local_build.sh
+index edfb3a027..c037239dc 100755
+--- a/local_build.sh
++++ b/local_build.sh
+@@ -1,61 +1,60 @@
+ #!/bin/sh
+-# Local firmware build wrapper: bakes this checkout's preferred defaults into
+-# every build, then hands off to build.sh with the same arguments.
++# Local firmware build wrapper: bakes a site's preferred defaults into every
++# build, then hands off to build.sh with the same arguments.
+ #
+ # Usage:
+-#   ./local_build.sh build-firmware <TARGET> [build.sh options]
++#   LOCAL_FW_NAME=... LOCAL_FW_LABEL=... ./local_build.sh build-firmware <TARGET> [build.sh options]
+ #
+-# Defaults baked in (edit the list below to change them):
+-#   Radio  919.5 MHz / BW500 / SF10 / CR5  (matches the local mesh;
+-#          Hazelwood KM-Test repeater)
+-#   BLE    PIN code macro 123456, companion targets only (on display boards such as Heltec V3 the
+-#          firmware treats 123456 as "show a random PIN on screen each
+-#          session"; set a fixed PIN at runtime from the app/CLI instead)
+-#   Settings profile: target defaults (--profile default), not Cascade
+-#   Version label: see local_version.py
++# The site settings (radio defaults, settings profile, companion and per-target
++# flags, version label) come from the environment, listed below; the build repo
++# that applies these patches sets them from its site.toml.
+ #
+-# How it works: build.sh normally injects the USA Cascadia radio preset after
+-# any caller flags, which would win. `--radio-preset target` disables that
+-# injection, so the LORA_* flags exported here take effect. build.sh keeps an
+-# existing PLATFORMIO_BUILD_FLAGS and appends its own recipe flags after it.
++# How the radio defaults work: build.sh normally injects the USA Cascadia preset
++# after any caller flags, which would win. `--radio-preset target` (passed when
++# LOCAL_RADIO_FLAGS is set) disables that injection, so the LORA_* flags take
++# effect. build.sh keeps an existing PLATFORMIO_BUILD_FLAGS and appends its own
++# recipe flags after it.
+ #
+ # Firmware defaults only apply to a node without saved preferences (fresh
+ # flash or erase). A node that already has saved settings keeps them.
+ #
+ # macOS: build.sh needs bash >= 4, flock and GNU date/sed:
+ #   brew install bash flock coreutils gnu-sed
+-#
+-# Lives on the personal Gitea branch, not in the upstream fork.
+ 
+ set -e
+ 
+-LOCAL_BUILD_FLAGS="-DLORA_FREQ=919.5 -DLORA_BW=500 -DLORA_SF=10 -DLORA_CR=5"
+-# BLE_PIN_CODE only matters to companions. scripts/check_firmware_ram.py
+-# reserves 5,920 bytes of Bluetooth worker stacks on nRF52 whenever it is
+-# defined, which pushes the RAK4631 repeater over its runtime RAM budget.
+-case "${2:-}" in
+-  *companion*) LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -DBLE_PIN_CODE=123456" ;;
++# Site settings come from the environment; nothing site-specific is built in
++# (the build repo's scripts/site.py writes these from its site.toml):
++#   LOCAL_FW_NAME          required: name in the version label (hazelwood_repeater v...)
++#   LOCAL_FW_LABEL         required: build identifier after the version (-<label>.U.L),
++#                          1-8 lowercase letters
++#   LOCAL_RADIO_FLAGS      -D flags for the radio defaults; unset keeps upstream's preset
++#   LOCAL_PROFILE          settings profile for build.sh; unset keeps upstream's
++#   LOCAL_COMPANION_FLAGS  extra flags for companion targets (e.g. -DBLE_PIN_CODE=...)
++#   LOCAL_TARGET_FLAGS     extra flags for the target being built (feature trims)
++#   MESHCORE_LOCAL_OMIT_CAPABILITIES  capabilities those trims remove, for
++#                          scripts/check_firmware_capabilities.py
++: "${LOCAL_FW_NAME:?set LOCAL_FW_NAME (the name in the version label)}"
++: "${LOCAL_FW_LABEL:?set LOCAL_FW_LABEL (the build identifier, e.g. hz)}"
++case "$LOCAL_FW_LABEL" in
++  *[!a-z]*) echo "local_build.sh: LOCAL_FW_LABEL must be 1-8 lowercase letters" >&2; exit 1 ;;
+ esac
++[ "${#LOCAL_FW_LABEL}" -le 8 ] || { echo "local_build.sh: LOCAL_FW_LABEL must be 1-8 lowercase letters" >&2; exit 1; }
+ 
+-# Hazelwood RAK4631 repeaters (KM-Test, Treebeard): no display, GPS, INA, RS232,
+-# KISS host or radio presets; Treebeard's only sensor is a RAK1901 (SHTC3). Dropping the rest
+-# shrinks the image by ~100 KB, which leaves more in-place room for LoRa OTA
+-# deltas. The env name must stay as is: it is the OTA target id (05F5FFAE).
+-# Upstream qualification still expects these features from the env name, so
+-# list them for scripts/check_firmware_capabilities.py to accept as omitted.
++LOCAL_BUILD_FLAGS="${LOCAL_RADIO_FLAGS:-}"
++# Companion flags such as BLE_PIN_CODE stay off other targets: on nRF52,
++# scripts/check_firmware_ram.py reserves Bluetooth worker stacks whenever the
++# PIN is defined, which can push a repeater over its runtime RAM budget.
+ case "${2:-}" in
+-  RAK_4631_repeater_unified_lora_ota)
+-    LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -UDISPLAY_CLASS -UENV_INCLUDE_GPS -UWITH_RS232_BRIDGE -UMESH_ENABLE_HOST_KISS"
+-    # Named radio presets and the optional OTA transfer diagnostics (CLI) aren't
+-    # used here; leaving them out keeps the image, and so its OTA deltas, smaller.
+-    LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -DMESH_ENABLE_RADIO_PRESETS=0 -DOTA_TRANSFER_DIAGNOSTICS=0"
+-    for sensor in AHTX0 BME280 BME680 BME680_BSEC BMP085 BMP280 INA219 INA226 INA260 INA3221 LPS22HB MLX90614 RAK12035 SHT4X VL53L0X; do
+-      LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS} -UENV_INCLUDE_${sensor}"
+-    done
+-    MESHCORE_LOCAL_OMIT_CAPABILITIES="bridge.rs232,bridge.rs232.merged,sensor.gps,sensor.ina219,sensor.ina226,sensor.ina260,sensor.ina3221,radio2.kiss.host,radio2.kiss.usb"
+-    export MESHCORE_LOCAL_OMIT_CAPABILITIES
+-    ;;
++  *companion*) LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS}${LOCAL_COMPANION_FLAGS:+ ${LOCAL_COMPANION_FLAGS}}" ;;
+ esac
++LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS}${LOCAL_TARGET_FLAGS:+ ${LOCAL_TARGET_FLAGS}}"
++LOCAL_BUILD_FLAGS="${LOCAL_BUILD_FLAGS# }"
++[ -n "${MESHCORE_LOCAL_OMIT_CAPABILITIES:-}" ] && export MESHCORE_LOCAL_OMIT_CAPABILITIES
++# build.sh injects upstream's radio preset after caller flags unless told not to.
++LOCAL_BUILD_ARGS=""
++[ -n "${LOCAL_RADIO_FLAGS:-}" ] && LOCAL_BUILD_ARGS="--radio-preset target"
++[ -n "${LOCAL_PROFILE:-}" ] && LOCAL_BUILD_ARGS="${LOCAL_BUILD_ARGS:+${LOCAL_BUILD_ARGS} }--profile ${LOCAL_PROFILE}"
+ 
+ export PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS:+${PLATFORMIO_BUILD_FLAGS} }${LOCAL_BUILD_FLAGS}"
+ 
+@@ -67,11 +66,11 @@ fi
+ cd "$(dirname "$0")"
+ 
+ # Firmware version label (applied by local_version.py, see that file):
+-#   hazelwood_repeater v<VERSION> (core v<CORE>)  /  companion: v<VERSION> hazelwood (core v<CORE>)
++#   <name>_repeater v<VERSION> (core v<CORE>)  /  companion: v<VERSION> <name> (core v<CORE>)
+ # VERSION follows the fork's own numbering: the highest vX.Y.Z.W tag reachable
+ # from HEAD (e.g. v1.17.1.10 from rak4631-full-companion-v1.17.1.10-preview3).
+ # Local code changes add an identifier; build settings (untracked files) don't:
+-#   -hz.U.L U upstream commits past the first vX.Y.Z.W tag in the maintainer's fork
++#   -<label>.U.L U upstream commits past the first vX.Y.Z.W tag in the maintainer's fork
+ #           (upstream/keymindCascade; origin is the personal Gitea copy, so
+ #           @{upstream} would hide them) and L of your own commits that change
+ #           firmware code. U grows with every upstream pull, so builds on newer
+@@ -81,7 +80,6 @@ cd "$(dirname "$0")"
+ # Merge commits and the build-setup files below don't count: they change
+ # settings, not code. Edit LOCAL_FW_SETUP_PATHS if you add more setup files.
+ # CORE is the upstream MeshCore version from examples/simple_repeater/MyMesh.h.
+-LOCAL_FW_NAME=hazelwood
+ 
+ fork_version=$(git tag --merged HEAD \
+   | sed -nE 's/.*v([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+).*/\1/p' \
+@@ -110,11 +108,11 @@ else
+   done
+ fi
+ if [ "$upstream_commits" -gt 0 ] || [ "$local_commits" -gt 0 ]; then
+-  local_id="-hz.${upstream_commits}.${local_commits}"
++  local_id="-${LOCAL_FW_LABEL}.${upstream_commits}.${local_commits}"
+ fi
+ # shellcheck disable=SC2086
+ if [ -n "$(git status --porcelain --untracked-files=no -- . $LOCAL_FW_SETUP_PATHS)" ]; then
+-  local_id="${local_id:--hz}.dirty"
++  local_id="${local_id:--${LOCAL_FW_LABEL}}.dirty"
+ fi
+ LOCAL_FW_VERSION="v${fork_version}${local_id}"
+ LOCAL_FW_CORE_VERSION=$(sed -n 's/^ *#define FIRMWARE_VERSION *"v\([0-9.]*\)".*/\1/p' examples/simple_repeater/MyMesh.h | head -n 1)
+@@ -134,6 +132,7 @@ export FIRMWARE_VERSION="${LOCAL_FW_VERSION}"
+ export PLATFORMIO_EXTRA_SCRIPTS="${PLATFORMIO_EXTRA_SCRIPTS:+${PLATFORMIO_EXTRA_SCRIPTS}
+ }pre:local_version.py"
+ 
+-echo "Local build defaults: ${LOCAL_BUILD_FLAGS} (--radio-preset target --profile default)"
++echo "Local build defaults: ${LOCAL_BUILD_FLAGS:-none} (${LOCAL_BUILD_ARGS:-upstream radio preset and profile})"
+ echo "Local firmware version: ${FIRMWARE_VERSION} (core v${LOCAL_FW_CORE_VERSION})"
+-exec bash build.sh "$@" --radio-preset target --profile default
++# shellcheck disable=SC2086  # LOCAL_BUILD_ARGS is a list of options
++exec bash build.sh "$@" $LOCAL_BUILD_ARGS
+diff --git a/local_version.py b/local_version.py
+index cd6a84079..fc14e5feb 100644
+--- a/local_version.py
++++ b/local_version.py
+@@ -1,10 +1,10 @@
+-# Hazelwood PlatformIO pre-script (personal branch, not in the upstream fork). Injected by
++# Site PlatformIO pre-script (not in the upstream fork). Injected by
+ # ./local_build.sh through PLATFORMIO_EXTRA_SCRIPTS; rewrites FIRMWARE_VERSION
+-# to the Hazelwood display label before PlatformIO parses the build flags.
++# to the site's display label (LOCAL_FW_NAME) before PlatformIO parses the build flags.
+ #
+-#   repeater/room/sensor: hazelwood_repeater v1.17.1.10 (core v1.17.1)
+-#   companion:            v1.17.1.10 hazelwood (core v1.17.1)
+-#   past the tag the version gains -hz.U.L and/or .dirty (local_build.sh)
++#   repeater/room/sensor: <name>_repeater v1.17.1.10 (core v1.17.1)
++#   companion:            v1.17.1.10 <name> (core v1.17.1)
++#   past the tag the version gains -<label>.U.L and/or .dirty (local_build.sh)
+ #
+ # Companions keep the version first because the app's device-info frame
+ # carries only the first 19 characters (companion MyMesh.cpp strzcpy(..., 20)).
+@@ -21,7 +21,7 @@ Import("env")  # noqa: F821
+ 
+ version = os.environ.get("LOCAL_FW_VERSION", "").strip()
+ core = os.environ.get("LOCAL_FW_CORE_VERSION", "").strip()
+-name = os.environ.get("LOCAL_FW_NAME", "hazelwood").strip()
++name = os.environ.get("LOCAL_FW_NAME", "").strip()   # set by local_build.sh
+ pioenv = env["PIOENV"].lower()  # noqa: F821
+ 
+ ROLES = (

@@ -57,7 +57,8 @@ ENDF_TRAILER = 56
 # motatool's error when an in-place delta doesn't fit the node's flash (the same
 # string MeshCore Collector (meshcore-collector) looks for).
 TOO_BIG = "exceeds the authenticated staging span"
-VERSION = re.compile(r"v?(\d+(?:\.\d+)*)(?:-hz\.(\d+)(?:\.(\d+))?)?")
+# -<label>.U.L: the label is site.toml's (hz here), 1-8 lowercase letters.
+VERSION = re.compile(r"v?(\d+(?:\.\d+)*)(?:-[a-z]{1,8}\.(\d+)(?:\.(\d+))?)?")
 
 
 def version_key(label: str) -> tuple | None:
