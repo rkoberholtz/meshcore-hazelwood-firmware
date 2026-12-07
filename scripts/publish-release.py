@@ -55,7 +55,7 @@ UF2_MAGIC = (0x0A324655, 0x9E5D5157)
 UF2_NOT_MAIN_FLASH = 0x00000001
 ENDF_TRAILER = 56
 # motatool's error when an in-place delta doesn't fit the node's flash (the same
-# string meshcore-repeater-stat-influx looks for).
+# string MeshCore Collector (meshcore-collector) looks for).
 TOO_BIG = "exceeds the authenticated staging span"
 VERSION = re.compile(r"v?(\d+(?:\.\d+)*)(?:-hz\.(\d+)(?:\.(\d+))?)?")
 
