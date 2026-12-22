@@ -166,8 +166,8 @@ features you don't use is what makes LoRa OTA practical.
    updates then go over LoRa OTA from the collector.
 
 Each release's notes say whether the delta from the previous release fits LoRa
-OTA. When it doesn't, nodes need Bluetooth DFU for that update, or a
-[bridge release](#bridge-releases) in between.
+OTA. When it doesn't, CI builds [bridge releases](#bridge-releases) in between;
+if it can't, nodes need Bluetooth DFU for that update.
 
 To follow upstream, nothing is needed: the daily run builds each new upstream
 release. When a patch stops applying, the run fails; see
@@ -250,16 +250,28 @@ Schema 1:
 
 ## Bridge releases
 
-When the LoRa OTA delta between two releases is too big (the release notes and
-the build's warning say so), nodes can still reach the newer one over LoRa
-through bridge releases built from upstream commits in between. Find
-commits whose deltas fit by building candidates locally (`UPSTREAM_REF=<commit>
-TARGETS=<env> scripts/ci-build.sh`, then `motatool build --patch-type in-place`
-between the images), then run the workflow by hand with `upstream_ref` set to
-each commit, oldest first. Each bridge's delta check compares it with the
-release below it by version. Local builds aren't byte-identical to CI's (the
-build path ends up in the image), so a hop near the limit can come out
-differently; the bridge's release notes have the real result.
+When the LoRa OTA delta between two releases is too big, nodes can still reach
+the newer one over LoRa through bridge releases built from upstream commits in
+between. CI makes them (`scripts/build-bridges.py`): it bisects the upstream
+commits between the two, builds candidates until every hop's delta fits, and
+publishes the fewest bridges that link them, oldest first, before the release
+itself. MeshCore Collector then steps through them.
+
+A bridge holds only the targets that need it. The search stops after
+`BRIDGE_MAX_BUILDS` builds or `BRIDGE_MAX_MINUTES` minutes (set in the
+workflow). When it finds no chain, it publishes no bridges, the run warns why,
+and the release still comes out; nodes then need Bluetooth DFU. The usual reason
+is a single upstream commit that changes too much of the image: the warning
+names it, and no bridge can help there.
+
+For a release that is already out, run the workflow by hand with `bridge_to` set
+to its tag. This run fails if there is no chain.
+
+To choose a bridge yourself, run the workflow with `upstream_ref` set to the
+commit (oldest first for several). To try commits locally, use
+`UPSTREAM_REF=<full commit id> TARGETS=<env> scripts/ci-build.sh`. Local builds
+aren't byte-identical to CI's (the build path ends up in the image), so a hop
+near the limit can come out differently.
 
 ## License
 

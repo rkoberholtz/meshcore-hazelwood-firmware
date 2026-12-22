@@ -3,8 +3,9 @@
 # go back past the upstream commit of the newest release, and its firmware
 # code differs from the newest release (upstream commits touching only docs,
 # tests or CI are skipped). Runs daily so new upstream releases are picked up
-# promptly. Each release records whether the LoRa OTA delta from the previous
-# one fits, and warns when it doesn't.
+# promptly. When the LoRa OTA delta from the previous release is too big, bridge
+# releases from upstream commits in between are built and published first
+# (scripts/build-bridges.py).
 name: build
 
 on:
@@ -20,6 +21,10 @@ on:
         description: "Build this upstream commit instead of the latest upstream release, e.g. a bridge between two releases whose LoRa OTA delta is too big. Skips the older-upstream and unchanged-code checks; a release is never replaced"
         type: string
         default: ""
+      bridge_to:
+        description: "Only build the bridge releases to this already published release (its tag, build-...), when the LoRa OTA delta from the release before it is too big"
+        type: string
+        default: ""
   push:
     branches: [main]
     paths: ["README.md", "site.toml", "patches/**", "scripts/**", "tests/**", ".gitea/workflows/**"]
@@ -31,12 +36,15 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180      # the build, then up to BRIDGE_MAX_MINUTES of bridges
     env:
       GITEA_SERVER_URL: ${{ gitea.server_url }}
       GITEA_REPOSITORY: ${{ gitea.repository }}
       GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
       UPSTREAM_REF: ${{ inputs.upstream_ref || 'latest-release' }}
+      BRIDGE_TO: ${{ inputs.bridge_to }}
+      BRIDGE_MAX_BUILDS: "16"
+      BRIDGE_MAX_MINUTES: "90"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +72,10 @@ jobs:
       - name: Skip if already released, older upstream, or the code is unchanged (a chosen upstream_ref only skips if released)
         id: released
         run: |
-          if [ "${{ inputs.force }}" = "true" ]; then
+          if [ -n "$BRIDGE_TO" ]; then
+            echo "Building only the bridges to $BRIDGE_TO."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ inputs.force }}" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
           elif python3 scripts/publish-release.py --exists "${{ steps.source.outputs.RELEASE_TAG }}"; then
             echo "Release ${{ steps.source.outputs.RELEASE_TAG }} exists; nothing to build."
@@ -92,7 +103,7 @@ jobs:
       # ~/.platformio is a persistent volume on the runner VM (see the runner's
       # container.options), so toolchains are only downloaded when they change.
       - name: Build
-        if: steps.released.outputs.skip != 'true'
+        if: steps.released.outputs.skip != 'true' && !inputs.bridge_to
         run: scripts/ci-build.sh
 
       # motatool builds the delta from the previous release to check that it fits
@@ -116,6 +127,26 @@ jobs:
           fi
           echo "MOTATOOL=$root/bin/motatool" >> "$GITHUB_ENV"
 
+      # A chosen upstream_ref is somebody's own bridge: no bridges to that one. Finding
+      # none only warns; with bridge_to it fails the run.
+      - name: Build bridge releases if the LoRa delta is too big
+        if: steps.released.outputs.skip != 'true' && !inputs.upstream_ref
+        run: |
+          if [ -n "$BRIDGE_TO" ]; then
+            python3 scripts/build-bridges.py --release "$BRIDGE_TO"
+          else
+            python3 scripts/build-bridges.py out
+          fi
+
+      # Oldest first and before the release itself, so its own delta check sees them. A
+      # failure stops here; the next run continues from the last bridge published.
+      - name: Publish bridge releases
+        if: steps.released.outputs.skip != 'true' && !inputs.upstream_ref
+        run: |
+          while read -r dir; do
+            python3 scripts/publish-release.py "$dir" --publish
+          done < bridges/ORDER
+
       - name: Publish release
-        if: steps.released.outputs.skip != 'true'
+        if: steps.released.outputs.skip != 'true' && !inputs.bridge_to
         run: python3 scripts/publish-release.py out --publish

@@ -7,6 +7,11 @@ list the upstream commits and patch changes it contains.
 
 ### Added
 
+- When the LoRa OTA delta from the previous release is too big, CI now builds
+  and publishes the bridge releases in between by itself, before the release.
+  If no chain of deltas fits, it warns why and the release still comes out.
+- Manual runs take a `bridge_to` input: build the bridges to a release that is
+  already published.
 - MIT licence (`LICENSE`) for this repository's own files; the firmware keeps
   upstream's licences.
 - README: fuller "Build for your own mesh" guide (bootloader, release notes,
