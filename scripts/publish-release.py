@@ -17,6 +17,10 @@ only reach a release over LoRa through a chain of deltas that fit, so one that
 doesn't means nodes on the previous release need Bluetooth DFU. It is reported
 as a warning; the release is still published.
 
+A release is published only when it is complete: it stays a draft until every asset is
+uploaded. A draft doesn't count as a release here (or in MeshCore Collector), so after a
+failure the next run deletes it and starts that release again.
+
 Usage:
   publish-release.py OUT_DIR --manifest-only     write manifest.json and .hex files
   publish-release.py OUT_DIR --publish           also create the release
@@ -212,13 +216,28 @@ def get_release(tag: str) -> dict | None:
 
 
 def release_exists(tag: str) -> bool:
-    return get_release(tag) is not None
+    """Whether the release is published. A draft isn't: Gitea finds those by tag too."""
+    release = get_release(tag)
+    return release is not None and not release.get("draft")
+
+
+def recent_releases() -> list[dict]:
+    """The 50 most recent releases and drafts."""
+    per_page = "limit" if forge() == "gitea" else "per_page"
+    return api("GET", f"/repos/{repo()}/releases?{per_page}=50")
 
 
 def list_releases() -> list[dict]:
     """The 50 most recent releases, drafts left out."""
-    per_page = "limit" if forge() == "gitea" else "per_page"
-    return [r for r in api("GET", f"/repos/{repo()}/releases?{per_page}=50") if not r.get("draft")]
+    return [r for r in recent_releases() if not r.get("draft")]
+
+
+def delete_drafts(tag: str) -> None:
+    """Remove what a failed publish of this release left behind. Published releases stay."""
+    for r in recent_releases():
+        if r.get("draft") and r["tag_name"] == tag:
+            print(f"deleting the unfinished draft of {tag}")
+            api("DELETE", f"/repos/{repo()}/releases/{r['id']}")
 
 
 def newest_manifest(below: str = "") -> dict | None:
@@ -457,15 +476,17 @@ def publish(manifest: dict, assets: list[Path], env: dict[str, str], out_dir: Pa
         "tag_name": tag,
         "name": f"{manifest['firmware_version']} ({tag})",
         "body": "\n".join(lines),
-        "draft": False,
+        "draft": True,      # until every asset is there
         "prerelease": False,
     }
     if os.environ.get("GITHUB_SHA"):
         payload["target_commitish"] = os.environ["GITHUB_SHA"]
+    delete_drafts(tag)
     release = api("POST", f"/repos/{repo()}/releases", json.dumps(payload).encode())
     for path in assets:
         print(f"uploading {path.name}")
         upload(release, path)
+    api("PATCH", f"/repos/{repo()}/releases/{release['id']}", json.dumps({"draft": False}).encode())
     print(f"published {tag}")
 
 

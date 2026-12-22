@@ -43,6 +43,12 @@ list the upstream commits and patch changes it contains.
   too big. Such a build is published unless that release already exists, and
   its notes say it was built from a chosen commit.
 
+### Fixed
+
+- A failed upload no longer leaves an incomplete release that counts as
+  published and is never finished. A release stays a draft until all its files
+  are uploaded; the next run replaces a draft that was left behind.
+
 ### Changed
 
 - A change to `site.toml` alone now starts a build (it was missing from the

@@ -77,12 +77,19 @@ class Ordering(unittest.TestCase):
 class BridgeNote(unittest.TestCase):
     def notes(self, env):
         posted = []
+
+        def api(method, path, body=None, content_type=None):
+            if method == "GET":
+                return []
+            posted.append(json.loads(body))
+            return {"id": 1}
+
         m = {"release_tag": "build-x", "firmware_version": "v1.18.0.3-hz.225.1", "upstream_commit": "u",
              "source_commit": "s", "code_fingerprint": "f", "patches": {}, "targets": {}}
         with mock.patch.dict(os.environ, {"GITEA_REPOSITORY": "o/r", "MOTATOOL": "true"}), \
                 mock.patch.object(pr, "release_exists", return_value=False), \
                 mock.patch.object(pr, "newest_manifest", return_value=None) as newest, \
-                mock.patch.object(pr, "api", side_effect=lambda *a, **k: posted.append(json.loads(a[2])) or {"id": 1}), \
+                mock.patch.object(pr, "api", api), \
                 mock.patch.object(Path, "write_text"):
             pr.publish(m, [], env, Path("/nonexistent"))
         newest.assert_called_with(below="v1.18.0.3-hz.225.1")

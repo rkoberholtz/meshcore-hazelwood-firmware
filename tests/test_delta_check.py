@@ -152,6 +152,8 @@ class DeltaCheck(unittest.TestCase):
         posted = []
 
         def api(method, path, body=None, content_type=None):
+            if method == "GET":
+                return []
             posted.append(json.loads(body))
             return {"id": 1}
 

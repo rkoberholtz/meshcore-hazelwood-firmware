@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -34,7 +35,7 @@ class Fake(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
-    do_GET = do_POST = handle_one
+    do_GET = do_POST = do_PATCH = do_DELETE = handle_one
 
     def log_message(self, *args):
         pass
@@ -140,10 +141,12 @@ class GitHub(ForgeTest):
         Fake.routes[("POST", "/uploads/repos/o/r/releases/7/assets?name=x.uf2")] = (201, {}, {"id": 1})
         manifest = {"release_tag": "build-1", "firmware_version": "v1.19.0.1-pdx.1.0", "upstream_commit": "u",
                     "source_commit": "s", "code_fingerprint": "f", "patches": {}, "targets": {}}
+        Fake.routes[("GET", "/repos/o/r/releases?per_page=50")] = (200, {}, [])
+        Fake.routes[("PATCH", "/repos/o/r/releases/7")] = (200, {}, {"id": 7})
         os.environ.update(MOTATOOL="true", GITHUB_SHA="abc123")
         with mock.patch.object(pr, "newest_manifest", return_value=None):
             pr.publish(manifest, [asset], {"UPSTREAM_TAG": "v1", "UPSTREAM_URL": "", "NONCODE_RE": "x"}, out)
-        created = json.loads(next(b for m, p, h, b in Fake.seen if p == "/repos/o/r/releases"))
+        created = json.loads(next(b for m, p, h, b in Fake.seen if (m, p) == ("POST", "/repos/o/r/releases")))
         self.assertEqual(created["tag_name"], "build-1")
         self.assertEqual(created["target_commitish"], "abc123")
         self.assertTrue(any(p.endswith("?name=x.uf2") for m, p, h, b in Fake.seen))
@@ -170,6 +173,98 @@ class Gitea(ForgeTest):
         self.assertTrue(headers["Content-Type"].startswith("multipart/form-data; boundary="))
         self.assertIn(b"hexdata", body)
         self.assertIn(b'filename="x.hex"', body)
+
+
+class FakeStore:
+    """A forge's releases behind pr.api: what is there after each call. fail(method, path)
+    makes that call fail, before or after it took effect."""
+
+    def __init__(self):
+        self.releases, self.next_id, self.fail = [], 1, lambda method, path: None
+
+    def __call__(self, method, path, body=None, content_type=None):
+        when = self.fail(method, path)
+        if when == "before":
+            raise urllib.error.URLError("down")
+        result = self.act(method, path, body)
+        if when == "after":
+            raise TimeoutError("no answer")
+        return result
+
+    def act(self, method, path, body):
+        tail = path.split("/releases", 1)[1]
+        if method == "GET" and tail.startswith("?"):
+            return [dict(r) for r in self.releases]
+        if method == "GET":         # as Gitea does, drafts too
+            found = [r for r in self.releases if tail == "/tags/" + r["tag_name"]]
+            if not found:
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            return dict(found[0])
+        if method == "POST" and not tail:
+            new = json.loads(body)
+            if any(r["tag_name"] == new["tag_name"] for r in self.releases):
+                raise urllib.error.HTTPError(path, 409, "Conflict", {}, None)
+            self.releases.append({**new, "id": self.next_id, "assets": []})
+            self.next_id += 1
+            return dict(self.releases[-1])
+        release = next(r for r in self.releases if r["id"] == int(tail.split("/")[1]))
+        if method == "POST":
+            release["assets"].append(tail.split("name=")[1])
+        elif method == "PATCH":
+            release.update(json.loads(body))
+        elif method == "DELETE":
+            self.releases.remove(release)
+
+
+class PublishIsAllOrNothing(ForgeTest):
+    ASSETS = ["manifest.json", "a.hex", "b.uf2"]
+
+    def setUp(self):
+        super().setUp()
+        self.gitea()
+        os.environ["MOTATOOL"] = "true"
+        self.store = FakeStore()
+        self.out = Path(tempfile.mkdtemp())
+        for name in self.ASSETS:
+            (self.out / name).write_text("{}")
+        p = mock.patch.object(pr, "api", self.store)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def publish(self):
+        manifest = {"release_tag": "build-1", "firmware_version": "v1-hz.1.1", "upstream_commit": "u",
+                    "source_commit": "s", "code_fingerprint": "f", "patches": {}, "targets": {}}
+        with mock.patch.object(pr, "newest_manifest", return_value=None):
+            pr.publish(manifest, [self.out / n for n in self.ASSETS], {}, self.out)
+
+    def published(self):
+        return [(r["tag_name"], r["assets"]) for r in self.store.releases if not r["draft"]]
+
+    def test_failure_at_every_call_never_shows_a_partial_release_and_a_rerun_completes_it(self):
+        complete = [("build-1", self.ASSETS)]
+        steps = [("DELETE", "/releases/"), ("POST", "/releases"), *(("POST", "name=" + n) for n in self.ASSETS),
+                 ("PATCH", "/releases/")]
+        for step in steps:
+            for when in ("before", "after"):
+                with self.subTest(step=step, when=when):
+                    self.store.releases = [{"tag_name": "build-1", "draft": True, "id": 99, "assets": ["a.hex"]},
+                                           {"tag_name": "build-2", "draft": True, "id": 98, "assets": []}]
+                    self.store.fail = lambda m, p: when if (
+                        m == step[0] and (p.endswith(step[1]) if m == "POST" else step[1] in p)) else None
+                    with self.assertRaises(OSError):
+                        self.publish()
+                    # Only a publish whose answer got lost may show, and that one is complete.
+                    self.assertEqual(self.published(), complete if (step[0], when) == ("PATCH", "after") else [])
+                    self.assertEqual(pr.release_exists("build-1"), bool(self.published()))
+                    self.store.fail = lambda m, p: None
+                    self.publish()
+                    self.assertEqual(self.published(), complete)
+                    self.assertIn("build-2", [r["tag_name"] for r in self.store.releases])   # not ours to delete
+
+    def test_published_release_is_never_touched(self):
+        self.store.releases = [{"tag_name": "build-1", "draft": False, "id": 5, "assets": ["old"]}]
+        self.publish()
+        self.assertEqual(self.published(), [("build-1", ["old"])])
 
 
 if __name__ == "__main__":
