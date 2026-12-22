@@ -15,10 +15,13 @@ What it guarantees:
 - Not finding a chain doesn't hold back the release itself: it warns and exits 0
   (with --release, where the bridges are all that was asked for, it exits 1).
 
-The search bisects the first-parent upstream commits that contain the previous release's
-and change firmware code. If two
-neighbouring commits still don't fit, no bridge can help and it names the commit. An image
-variant that is stuck this way is dropped (with a warning) while another can still go on.
+Every bridge contains the upstream commit of the one before it, so a node never loses a
+change on the way and the versions go up. The search bisects the first-parent commits that
+change firmware code; where none is left, it tries the other commits in between, which are
+inside a merge. After a build that fails it goes on in the middle of the longest untried
+stretch: what breaks a build usually breaks its neighbours too. If two neighbouring commits
+still don't fit, no bridge can help and it names them. An image variant that is stuck this
+way is dropped (with a warning) while another can still go on.
 
 Usage:
   build-bridges.py OUT_DIR         bridges to the release ci-build.sh just built in OUT_DIR
@@ -59,84 +62,115 @@ class BuildFailed(Exception):
     """One commit didn't give a usable build; its neighbours still may."""
 
 
-def search(last: int, required: set[Key], fitting, build, name=str, warn=print) -> list[int]:
-    """The points to publish between point 0 (the previous release) and `last` (the new
+def pick(tried: list[bool]) -> int | None:
+    """Index of the middle of the longest untried stretch (the most central of equal ones),
+    or None when all are tried."""
+    marks = [-1, *(i for i, t in enumerate(tried) if t), len(tried)]
+    stretches = [(a, b) for a, b in zip(marks, marks[1:]) if b - a > 1]
+    if not stretches:
+        return None
+    a, b = max(stretches, key=lambda s: (s[1] - s[0], -abs(s[0] + s[1] + 1 - len(tried))))
+    return (a + b) // 2
+
+
+def search(first: int, last: int, required: set[Key], fitting, build, between, name=str, warn=print) -> list[int]:
+    """The points to publish between `first` (the previous release) and `last` (the new
     one), in order: the fewest of those it built that link the two.
 
     fitting(i, j) -> the keys whose delta from point i to point j fits.
-    build(i) makes point i's images; raises BuildFailed when it can't, NoChain to give up.
+    build(i, lo, hi) makes the images of point i, between lo and hi; raises BuildFailed when
+        it can't, NoChain to give up.
+    between(lo, hi, inside_merges) -> the points that can go between lo and hi, in order.
     """
     required = set(required)
-    built, broken, cache = {0, last}, set(), {}
+    line, broken, cache = [first, last], set(), {}      # line: the points with images, in order
 
     def fits(i: int, j: int) -> bool:
         if (i, j) not in cache:
             cache[i, j] = set(fitting(i, j))
         return required <= cache[i, j]
 
-    todo = [(0, last)]
+    todo = [(first, last)]
     while todo:
         lo, hi = todo.pop()
         if fits(lo, hi):
             continue
-        between = [i for i in range(lo + 1, hi) if i not in broken]
-        if not between:
+        for inside_merges in (False, True):
+            options = between(lo, hi, inside_merges)
+            at = pick([o in broken for o in options])
+            if at is not None:
+                break
+        else:
             stuck = required - cache[lo, hi]
             why = (f"the delta from {name(lo)} to {name(hi)} is too big for "
                    + ", ".join(" ".join(k) for k in sorted(stuck)))
-            why += (f" and none of the {hi - lo - 1} commit(s) in between could be built" if hi - lo > 1
+            why += (f" and none of the {len(options)} commit(s) in between could be built" if options
                     else ", with no commit in between to build")
             if stuck == required:
                 raise NoChain(why)
             warn(f"{why}; going on without")
             required -= stuck
             continue
-        mid = min(between, key=lambda i: abs(2 * i - lo - hi))
+        mid = options[at]
         try:
-            build(mid)
+            build(mid, lo, hi)
         except BuildFailed as err:
             warn(f"{name(mid)} can't be a bridge: {err}")
             broken.add(mid)
             todo.append((lo, hi))
             continue
-        built.add(mid)
+        line.insert(line.index(hi), mid)
         todo += [(mid, hi), (lo, mid)]
 
     # Fewest hops. The collector goes to the farthest release that fits each time; in a
     # shortest chain only the next one does, so it takes exactly this chain.
-    points, back, queue = sorted(built), {0: None}, [0]
+    back, queue = {first: None}, [first]
     while last not in back:
         i = queue.pop(0)
-        for j in reversed([p for p in points if p > i and p not in back]):
-            if fits(i, j):
+        for j in reversed(line[line.index(i) + 1:]):
+            if j not in back and fits(i, j):
                 back[j] = i
                 queue.append(j)
     chain, at = [], back[last]
-    while at:
+    while at != first:
         chain.insert(0, at)
         at = back[at]
     return chain
 
 
-def candidates(src: str, old: str, new: str, noncode: re.Pattern) -> list[str]:
-    """Upstream commits strictly between old and new, oldest first, that change firmware code."""
-    if pr.git(src, "merge-base", "--is-ancestor", old, new).returncode != 0:
-        raise NoChain(f"the previous release's upstream {old[:9]} is not an ancestor of {new[:9]}")
-    # The first-parent line, from where it contains old. Not both options in one call: that
-    # finds nothing when old was merged in from a side branch, off the first-parent line.
-    line = pr.git(src, "rev-list", "--first-parent", "--reverse", f"{old}..{new}")
-    after = pr.git(src, "rev-list", "--ancestry-path", f"{old}..{new}")
-    line.check_returncode()
-    after.check_returncode()
-    contain_old = set(after.stdout.split())
-    commits, before = [], old
-    for sha in (c for c in line.stdout.split() if c in contain_old):
-        diff = pr.git(src, "diff", "--name-only", "--no-renames", before, sha)
-        diff.check_returncode()
-        before = sha
-        if sha != new and any(not noncode.fullmatch(f) for f in diff.stdout.splitlines()):
-            commits.append(sha)
-    return commits
+class History:
+    """Which upstream commits can be bridges between two others."""
+
+    def __init__(self, src: str, noncode: re.Pattern):
+        self.src, self.noncode, self.changes = src, noncode, {}
+
+    def lines(self, *args: str) -> list[str]:
+        out = pr.git(self.src, *args)
+        out.check_returncode()
+        return out.stdout.splitlines()
+
+    def contains(self, new: str, old: str) -> bool:
+        return pr.git(self.src, "merge-base", "--is-ancestor", old, new).returncode == 0
+
+    def changes_code(self, sha: str) -> bool:
+        """Whether it changes a file the build reads, compared with its first parent."""
+        if sha not in self.changes:
+            files = self.lines("diff", "--name-only", "--no-renames", f"{sha}^1", sha)
+            self.changes[sha] = any(not self.noncode.fullmatch(f) for f in files)
+        return self.changes[sha]
+
+    def between(self, old: str, new: str, inside_merges: bool) -> list[str]:
+        """Commits that contain old and are contained in new, oldest first, that change
+        firmware code: those on new's first-parent line, or with inside_merges all of them."""
+        # Not --first-parent and --ancestry-path in one call: that finds nothing when old was
+        # merged in from a side branch, off the first-parent line.
+        contain_old = self.lines("rev-list", "--ancestry-path", "--topo-order", "--reverse", f"{old}..{new}")
+        inside = set(contain_old)
+        line = contain_old if inside_merges else [
+            c for c in self.lines("rev-list", "--first-parent", "--reverse", f"{old}..{new}") if c in inside]
+        # The merge that brought old in differs from old by its whole first-parent side.
+        return [c for c in line if c != new and (
+            self.changes_code(c) or not self.lines("rev-list", "--no-walk", f"{c}^1")[0] in inside | {old})]
 
 
 def images(manifest: dict) -> dict[Key, dict]:
@@ -149,7 +183,8 @@ class Bridges:
     def __init__(self, folder: Path, motatool: str, max_builds: int, max_seconds: float):
         self.folder, self.motatool, self.max_builds = folder, motatool, max_builds
         self.deadline = time.monotonic() + max_seconds
-        self.points: list[dict] = []    # {name, version, upstream, images: {Key: hex path}, folder}
+        # {name, upstream}, and once there are images version, images {Key: hex path} and folder
+        self.points: list[dict] = []
         self.builds = 0
         self.targets = ""
         self.source = ""
@@ -204,7 +239,7 @@ class Bridges:
             print(f"{' '.join(key)}: {base['name']} -> {new['name']}: {result}", flush=True)
         return fits
 
-    def build(self, i: int) -> None:
+    def build(self, i: int, lo: int, hi: int) -> None:
         if self.builds >= self.max_builds:
             raise NoChain(f"no chain after {self.builds} build(s) (BRIDGE_MAX_BUILDS)")
         left = self.remaining()
@@ -228,11 +263,12 @@ class Bridges:
             raise BuildFailed(f"unusable build: {err}") from err
         if missing := self.required - done["images"].keys():
             raise BuildFailed("no image for " + ", ".join(" ".join(k) for k in sorted(missing)))
-        low, key, high = (pr.version_key(v) for v in (self.points[0]["version"], done["version"],
-                                                      self.points[-1]["version"]))
+        low, key, high = (pr.version_key(v) for v in (self.points[lo]["version"], done["version"],
+                                                      self.points[hi]["version"]))
         if key is None or not low < key < high:
             # Releases are ordered by version: it wouldn't sort in between.
-            raise BuildFailed(f"its version {done['version'] or '(none)'} isn't between the two releases'")
+            raise BuildFailed(f"its version {done['version'] or '(none)'} isn't between "
+                              f"{self.points[lo]['version']} and {self.points[hi]['version']}")
         if pr.release_exists(pr.read_env(folder / "build.env")["RELEASE_TAG"]):
             raise BuildFailed("that release already exists")
         point.update(done)
@@ -245,10 +281,23 @@ class Bridges:
         if not self.required:
             return []
         self.source, self.targets = source, " ".join(sorted({t for t, _ in self.required}))
-        between = candidates(source, previous["upstream"], target["upstream"], re.compile(noncode))
-        self.points = [previous, *({"name": f"upstream {c[:9]}", "upstream": c} for c in between), target]
-        print(f"{len(between)} upstream commits to choose bridges from", flush=True)
-        chain = search(len(self.points) - 1, self.required, self.fitting, self.build,
+        history = History(source, re.compile(noncode))
+        old, new = previous["upstream"], target["upstream"]
+        if not history.contains(new, old):
+            raise NoChain(f"the previous release's upstream {old[:9]} is not an ancestor of {new[:9]}")
+        numbers: dict[str, int] = {}
+
+        def between(lo: int, hi: int, inside_merges: bool) -> list[int]:
+            found = history.between(self.points[lo]["upstream"], self.points[hi]["upstream"], inside_merges)
+            for sha in found:
+                if sha not in numbers:
+                    numbers[sha] = len(self.points)
+                    self.points.append({"name": f"upstream {sha[:9]}", "upstream": sha})
+            return [numbers[sha] for sha in found]
+
+        print(f"{len(between(0, 1, False))} upstream commits to choose bridges from, "
+              f"{len(between(0, 1, True))} with those inside merges", flush=True)
+        chain = search(0, 1, self.required, self.fitting, self.build, between,
                        lambda i: self.points[i]["name"], warning)
         return [self.points[i]["folder"] for i in chain]
 

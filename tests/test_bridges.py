@@ -22,7 +22,8 @@ FULL, REDUCED = ("RAK", "full-ota"), ("RAK", "reduced-ota")
 class Search(unittest.TestCase):
     """A point's position says how much of the image changed up to it; a hop fits up to 10."""
 
-    def go(self, at, broken=(), reduced=None, limit=99):
+    def go(self, at, broken=(), reduced=None, limit=99, hidden=()):
+        """hidden: points only offered with inside_merges."""
         self.builds, self.warnings = [], []
 
         def fitting(i, j):
@@ -32,14 +33,18 @@ class Search(unittest.TestCase):
                 keys.add(REDUCED)
             return keys
 
-        def build(i):
+        def build(i, lo, hi):
+            self.assertTrue(lo < i < hi)
             if len(self.builds) >= limit:
                 raise bb.NoChain("limit")
             self.builds.append(i)
             if i in broken:
                 raise bb.BuildFailed("broken")
 
-        chain = bb.search(len(at) - 1, {FULL, REDUCED} if reduced else {FULL}, fitting, build,
+        def between(lo, hi, inside_merges):
+            return [i for i in range(lo + 1, hi) if inside_merges or i not in hidden]
+
+        chain = bb.search(0, len(at) - 1, {FULL, REDUCED} if reduced else {FULL}, fitting, build, between,
                           warn=self.warnings.append)
         path = [0, *chain, len(at) - 1]
         self.assertEqual(path, sorted(set(path)))
@@ -67,6 +72,22 @@ class Search(unittest.TestCase):
         chain = self.go([0, 5, 8, 9, 16], broken={2})
         self.assertNotIn(2, chain)
         self.assertEqual(len(self.warnings), 1)
+
+    def test_broken_stretch_is_left_behind(self):
+        # Points 20-60 don't build. Trying neighbours one by one would take 20 builds or more.
+        at = [i / 8 for i in range(81)] + [19]
+        self.go(at, broken=set(range(20, 61)), limit=6)
+
+    def test_every_commit_is_tried_before_giving_up(self):
+        with self.assertRaisesRegex(bb.NoChain, "none of the 7 commit"):
+            self.go([0, 1, 2, 3, 4, 5, 6, 7, 15], broken=set(range(1, 8)))
+        self.assertEqual(sorted(self.builds), list(range(1, 8)))
+
+    def test_commits_inside_a_merge_only_when_needed(self):
+        self.assertEqual(self.go([0, 5, 8, 12], hidden={1}), [2])
+        self.assertEqual(self.builds, [2])
+        self.assertEqual(self.go([0, 5, 12, 14], hidden={1}), [1])
+        self.assertEqual(self.builds, [2, 1])
 
     def test_one_commit_too_big_is_named(self):
         with self.assertRaisesRegex(bb.NoChain, "from 2 to 3 is too big.*no commit in between"):
@@ -266,6 +287,26 @@ class Run(unittest.TestCase):
         self.history(10, 18)
         self.release(1)
         self.assertEqual(self.main(self.build_release(18)), (0, ["build-10"]))
+        line = bb.History(str(self.up), re.compile("none")).between(self.commits[1], self.commits[18], False)
+        self.assertEqual(line[1:], [self.commits[10]])      # after the merge itself
+
+    def test_commit_inside_a_merge(self):
+        """The first hop is a merge that is too big; the release's own side branch has a
+        commit half-way. The other side doesn't contain the release: never a bridge."""
+        self.history(0)
+        side = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "main-line")
+        (self.up / "code").write_text("3\n")
+        self.git("commit", "-qam", "not in the release")
+        self.git("checkout", "-q", side)
+        self.history(1, 9)
+        self.git("checkout", "-q", "main-line")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "-X", "theirs", side)
+        self.history(18)
+        self.history(24)
+        self.release(1)
+        self.assertEqual(self.main(self.build_release(24)), (0, ["build-9", "build-18"]))
+        self.assertNotIn("3", self.builds())
 
     def test_version_outside_the_two_releases_is_refused(self):
         self.history(0, 8, 16)

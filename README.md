@@ -255,12 +255,12 @@ the newer one over LoRa through bridge releases built from upstream commits in
 between. CI makes them (`scripts/build-bridges.py`): it bisects the upstream
 commits between the two, builds candidates until every hop's delta fits, and
 publishes the fewest bridges that link them, oldest first, before the release
-itself. MeshCore Collector then steps through them.
+itself. Each bridge contains the commit of the one before it. MeshCore Collector then steps through them.
 
 A bridge holds only the targets that need it. The search stops after
 `BRIDGE_MAX_BUILDS` builds or `BRIDGE_MAX_MINUTES` minutes (set in the
 workflow). When it finds no chain, it publishes no bridges, the run warns why,
-and the release still comes out; nodes then need Bluetooth DFU. The usual reason
+and the release still comes out; nodes then need Bluetooth DFU. One reason
 is a single upstream commit that changes too much of the image: the warning
 names it, and no bridge can help there.
 
